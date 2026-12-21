@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { getStorage } from 'firebase-admin/storage';
 import { adminApp } from './firebase-admin.ts';
-import firebaseConfig from '../../firebase-applet-config.json';
+import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 
 // Dùng chung 1 bucket cho toàn bộ ảnh/câu hỏi/bài tự luận/giám sát thi,
 // thay cho thư mục uploads/ cục bộ trước đây (mất dữ liệu trên Vercel vì

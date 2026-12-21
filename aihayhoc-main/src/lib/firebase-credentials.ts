@@ -1,5 +1,5 @@
 import { cert, type AppOptions } from 'firebase-admin/app';
-import firebaseConfig from '../../firebase-applet-config.json';
+import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 
 /**
  * Cloud Run có sẵn 1 service account gắn kèm container -> firebase-admin tự lấy
