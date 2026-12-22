@@ -1,9 +1,14 @@
 import path from 'node:path';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
-import mammoth from 'mammoth';
 import multer from 'multer';
-import { PDFParse } from 'pdf-parse';
+// mammoth và pdf-parse chỉ được nạp (dynamic import) ngay tại nơi dùng, bên trong
+// extractTextFromDocumentBuffer, KHÔNG import tĩnh ở đầu file: cả 2 gói đều nặng và
+// pdf-parse kéo theo pdfjs-dist + @napi-rs/canvas (native binary theo kiến trúc máy),
+// dễ gãy ở 1 số môi trường serverless. Import tĩnh sẽ khiến MỌI request (kể cả các
+// route không liên quan như đăng nhập/đăng ký) phải tải 2 gói này lúc cold start,
+// nên 1 route khác bị sập dây chuyền nếu 1 trong 2 gói lỗi ở môi trường đó.
+import type { PDFParse } from 'pdf-parse';
 import { z } from 'zod';
 import { db } from '../db/index.ts';
 import {
@@ -192,6 +197,7 @@ async function extractTextFromDocumentBuffer(
   }
 
   if (ext === 'docx') {
+    const { default: mammoth } = await import('mammoth');
     const extractedImages: ExtractedDocImage[] = [];
     let imgSeq = 0;
     const htmlResult = await mammoth.convertToHtml(
@@ -233,9 +239,18 @@ async function extractTextFromDocumentBuffer(
   }
 
   // PDF extraction via pdf-parse v2 (+ embedded images per page)
+  let PDFParseCtor: typeof PDFParse;
+  try {
+    ({ PDFParse: PDFParseCtor } = await import('pdf-parse'));
+  } catch {
+    throw new Error(
+      'Không thể tải thư viện xử lý PDF trên môi trường hiện tại. Thử lại sau, hoặc liên hệ ' +
+        'quản trị viên nếu lỗi này lặp lại.',
+    );
+  }
   let parser: PDFParse | null = null;
   try {
-    parser = new PDFParse({ data: buffer });
+    parser = new PDFParseCtor({ data: buffer });
     const textResult = await parser.getText();
     const totalPages = textResult.total || textResult.pages?.length || 1;
 
