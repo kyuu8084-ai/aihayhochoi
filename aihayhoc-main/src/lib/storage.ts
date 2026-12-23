@@ -1,12 +1,10 @@
 import crypto from 'node:crypto';
-import { getStorage } from 'firebase-admin/storage';
-import { adminApp } from './firebase-admin.ts';
-import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
+import { buffer as streamToBuffer } from 'node:stream/consumers';
+import { del, get, put } from '@vercel/blob';
 
-// Dùng chung 1 bucket cho toàn bộ ảnh/câu hỏi/bài tự luận/giám sát thi,
-// thay cho thư mục uploads/ cục bộ trước đây (mất dữ liệu trên Vercel vì
-// filesystem ở đó không giữ lại giữa các lần gọi hàm).
-const bucket = getStorage(adminApp).bucket(firebaseConfig.storageBucket);
+// Dùng Vercel Blob để lưu ảnh câu hỏi/bài tự luận/giám sát thi, thay cho
+// Firebase Storage (yêu cầu gói Blaze - cần liên kết thẻ ngân hàng dù có hạn
+// mức miễn phí). Vercel Blob miễn phí thật trên gói Hobby, không cần thẻ.
 
 export type UploadFolder =
   | 'question-images'
@@ -34,55 +32,30 @@ function extensionToContentType(ext: string): string {
   }
 }
 
-// Firebase cho phép đọc 1 file qua link kèm "download token" mà không cần
-// chỉnh Storage Rules hay cấp quyền public thủ công trên GCP — đúng cơ chế
-// mà getDownloadURL() của Firebase SDK phía client vẫn dùng.
-function buildDownloadUrl(destination: string, token: string): string {
-  return `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(
-    destination,
-  )}?alt=media&token=${token}`;
-}
-
-function parseDownloadUrl(url: string): string | null {
-  const prefix = `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/`;
-  if (!url.startsWith(prefix)) return null;
-  const encodedPath = url.slice(prefix.length).split('?')[0] ?? '';
-  try {
-    return decodeURIComponent(encodedPath);
-  } catch {
-    return null;
-  }
-}
-
-/** Tải 1 buffer lên Firebase Storage, trả về URL để lưu vào DB / trả cho frontend. */
+/** Tải 1 buffer lên Vercel Blob, trả về URL để lưu vào DB / trả cho frontend. */
 export async function uploadBufferToStorage(
   buffer: Buffer,
   folder: UploadFolder,
   extension: string,
 ): Promise<string> {
-  const fileName = `${crypto.randomUUID()}.${extension}`;
-  const destination = `${folder}/${fileName}`;
-  const token = crypto.randomUUID();
-  await bucket.file(destination).save(buffer, {
-    resumable: false,
-    metadata: {
-      contentType: extensionToContentType(extension),
-      metadata: { firebaseStorageDownloadTokens: token },
-    },
+  const fileName = `${folder}/${crypto.randomUUID()}.${extension}`;
+  const result = await put(fileName, buffer, {
+    access: 'public',
+    addRandomSuffix: false,
+    contentType: extensionToContentType(extension),
   });
-  return buildDownloadUrl(destination, token);
+  return result.url;
 }
 
 /** Đọc lại 1 file ảnh đã lưu, trả base64 (dùng khi cần gửi lại cho Gemini chấm OCR). */
 export async function downloadStorageFileAsBase64(
   url: string,
 ): Promise<{ mimeType: string; base64Data: string } | null> {
-  const destination = parseDownloadUrl(url);
-  if (!destination) return null;
   try {
-    const [data] = await bucket.file(destination).download();
-    const ext = destination.split('.').pop() ?? '';
-    return { mimeType: extensionToContentType(ext), base64Data: data.toString('base64') };
+    const result = await get(url, { access: 'public' });
+    if (!result || result.statusCode !== 200) return null;
+    const buf = await streamToBuffer(result.stream);
+    return { mimeType: result.blob.contentType, base64Data: buf.toString('base64') };
   } catch {
     return null;
   }
@@ -90,11 +63,10 @@ export async function downloadStorageFileAsBase64(
 
 /** Đọc lại nguyên file nhị phân (dùng khi cần đọc lại tài liệu gốc docx/pdf đã upload). */
 export async function downloadStorageFileAsBuffer(url: string): Promise<Buffer | null> {
-  const destination = parseDownloadUrl(url);
-  if (!destination) return null;
   try {
-    const [data] = await bucket.file(destination).download();
-    return data;
+    const result = await get(url, { access: 'public' });
+    if (!result || result.statusCode !== 200) return null;
+    return await streamToBuffer(result.stream);
   } catch {
     return null;
   }
@@ -102,10 +74,8 @@ export async function downloadStorageFileAsBuffer(url: string): Promise<Buffer |
 
 /** Xoá hẳn 1 file đã lưu (dùng khi tới hạn xoá ảnh giám sát thi theo chính sách lưu trữ). */
 export async function deleteStorageFile(url: string): Promise<boolean> {
-  const destination = parseDownloadUrl(url);
-  if (!destination) return false;
   try {
-    await bucket.file(destination).delete({ ignoreNotFound: true });
+    await del(url);
     return true;
   } catch {
     return false;
@@ -113,5 +83,5 @@ export async function deleteStorageFile(url: string): Promise<boolean> {
 }
 
 export function isStorageUrl(url: string): boolean {
-  return url.startsWith(`https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/`);
+  return url.includes('.public.blob.vercel-storage.com/') || url.includes('.blob.vercel-storage.com/');
 }
