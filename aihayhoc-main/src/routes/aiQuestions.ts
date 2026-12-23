@@ -241,6 +241,7 @@ async function extractTextFromDocumentBuffer(
   // PDF extraction via pdf-parse v2 (+ embedded images per page)
   let PDFParseCtor: typeof PDFParse;
   try {
+    await import('../lib/pdfjs-node-polyfill.ts');
     ({ PDFParse: PDFParseCtor } = await import('pdf-parse'));
   } catch {
     throw new Error(
