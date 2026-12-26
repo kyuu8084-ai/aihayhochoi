@@ -6,8 +6,11 @@ export type AiQuestionTypeRequest =
   | 'TRUE_FALSE'
   | 'TRUE_FALSE_GROUP'
   | 'SHORT_ANSWER_NUMBER'
-  | 'MIXED';
+  | 'MIXED'
+  | 'AUTO_DETECT';
 export type AiDifficultyRequest = 'EASY' | 'MEDIUM' | 'HARD' | 'MIXED';
+/** Nguồn xác định đáp án đúng khi trích câu hỏi có sẵn trong file. */
+export type AnswerSourceMode = 'AI_DECIDE' | 'FROM_FILE';
 export type ConcreteAiQuestionType =
   | 'SINGLE_CHOICE'
   | 'MULTI_CHOICE'
@@ -152,6 +155,12 @@ export interface DocumentChunk {
   chunkText: string;
   sectionTitle: string | null;
   sectionTitlesInChunk: string[];
+  /**
+   * Số câu hỏi đã đánh số ("Câu 1", "Question 2", ...) thực sự đếm được trong đoạn này.
+   * 0 nghĩa là đoạn này là văn bản lý thuyết/narrative, không có trần hạn mức cứng.
+   * Dùng để chặn AI tự sáng tác thêm câu hỏi ngoài những câu đã có sẵn trong file.
+   */
+  questionMarkerCount: number;
 }
 
 export function cleanExtractedDocumentText(rawText: string): string {
@@ -268,21 +277,26 @@ export function chunkDocumentWithSections(
       sectionTitle: string | null;
       isHeading: boolean;
       headingText: string | null;
+      startedWithQuestionMarker: boolean;
     }
 
     const blocks: AtomicBlock[] = [];
     let currentSection: string | null = null;
     let currentLines: string[] = [];
+    let currentStartedWithQuestionMarker = false;
 
     const flushCurrentBlock = () => {
       const joined = currentLines.join('\n').trim();
+      const startedWithQuestionMarker = currentStartedWithQuestionMarker;
       currentLines = [];
+      currentStartedWithQuestionMarker = false;
       if (!joined) return;
       blocks.push({
         text: joined,
         sectionTitle: currentSection,
         isHeading: false,
         headingText: null,
+        startedWithQuestionMarker,
       });
     };
 
@@ -304,12 +318,14 @@ export function chunkDocumentWithSections(
           sectionTitle: detectedHeading,
           isHeading: true,
           headingText: detectedHeading,
+          startedWithQuestionMarker: false,
         });
         continue;
       }
 
       if (isQuestionStartLine(trimmed)) {
         flushCurrentBlock();
+        currentStartedWithQuestionMarker = true;
         currentLines.push(trimmed);
         continue;
       }
@@ -342,10 +358,12 @@ export function chunkDocumentWithSections(
             .filter((t): t is string => Boolean(t)),
         ),
       );
+      const questionMarkerCount = bufBlocks.filter((b) => b.startedWithQuestionMarker).length;
       chunks.push({
         chunkText: text,
         sectionTitle: chunkStartSection ?? headingsInChunk[0] ?? null,
         sectionTitlesInChunk: headingsInChunk,
+        questionMarkerCount,
       });
       bufBlocks = [];
       bufWords = 0;
@@ -440,6 +458,7 @@ export function chunkDocumentWithSections(
         chunkText: current.trim(),
         sectionTitle: currentSection,
         sectionTitlesInChunk: Array.from(currentHeadings),
+        questionMarkerCount: 0,
       });
       const overlap = takeTailWords(current, overlapWords);
       current = overlap ? `${overlap}\n\n${unit.text}` : unit.text;
@@ -461,6 +480,7 @@ export function chunkDocumentWithSections(
       chunkText: current.trim(),
       sectionTitle: currentSection,
       sectionTitlesInChunk: Array.from(currentHeadings),
+      questionMarkerCount: 0,
     });
   }
 
@@ -620,6 +640,14 @@ export function validateAndNormalizeGeneratedQuestions(
       (item['numericConfig'] as Record<string, unknown>)['correctAnswer'] !== undefined;
     const rawOptsPreview = Array.isArray(item['options']) ? item['options'] : [];
 
+    // MIXED và AUTO_DETECT đều không phải dạng cố định: cả 2 đều có nghĩa là "mỗi câu giữ
+    // đúng dạng của chính nó", chỉ khác nhau ở việc AI chủ động trộn dạng (MIXED) hay giữ
+    // nguyên dạng gốc có sẵn trong file (AUTO_DETECT) — nên được xử lý giống nhau ở đây.
+    const acceptsAnyConcreteType = opts.requestedType === 'MIXED' || opts.requestedType === 'AUTO_DETECT';
+    const fallbackConcreteType: ConcreteAiQuestionType = acceptsAnyConcreteType
+      ? 'SINGLE_CHOICE'
+      : (opts.requestedType as ConcreteAiQuestionType);
+
     let resolvedType: ConcreteAiQuestionType = 'SINGLE_CHOICE';
     if (
       rawType === 'MULTI_CHOICE' ||
@@ -628,7 +656,7 @@ export function validateAndNormalizeGeneratedQuestions(
       rawType === 'TRUE_FALSE_GROUP' ||
       rawType === 'SHORT_ANSWER_NUMBER'
     ) {
-      if (opts.requestedType === 'MIXED' || rawType === opts.requestedType) {
+      if (acceptsAnyConcreteType || rawType === opts.requestedType) {
         resolvedType = rawType;
       } else if (rawType === 'TRUE_FALSE_GROUP' && hasValidStatements) {
         resolvedType = 'TRUE_FALSE_GROUP';
@@ -639,10 +667,10 @@ export function validateAndNormalizeGeneratedQuestions(
       } else if (rawType === 'MULTI_CHOICE' && rawOptsPreview.length >= 2) {
         resolvedType = 'MULTI_CHOICE';
       } else {
-        resolvedType = opts.requestedType;
+        resolvedType = fallbackConcreteType;
       }
-    } else if (opts.requestedType !== 'MIXED') {
-      resolvedType = opts.requestedType;
+    } else if (!acceptsAnyConcreteType) {
+      resolvedType = fallbackConcreteType;
     }
 
     // Resolve difficulty
@@ -910,7 +938,7 @@ export function buildChunkGenerationPlan(
 
   const normalizedChunks: DocumentChunk[] = allChunks.map((c) =>
     typeof c === 'string'
-      ? { chunkText: c, sectionTitle: null, sectionTitlesInChunk: [] }
+      ? { chunkText: c, sectionTitle: null, sectionTitlesInChunk: [], questionMarkerCount: 0 }
       : c,
   );
 
@@ -918,7 +946,10 @@ export function buildChunkGenerationPlan(
     const chunksToUse = sampleEvenly(normalizedChunks, maxChunksAuto);
     return chunksToUse.map((c) => ({
       chunkText: c.chunkText,
-      count: 'ALL' as const,
+      // Nếu đoạn này đếm được N câu đã đánh số sẵn (đề thi có sẵn) -> ép trần đúng N câu,
+      // không để AI tự sáng tác thêm câu ngoài những câu thực sự có trong file.
+      // Đoạn văn bản lý thuyết thuần (không có câu đánh số) vẫn giữ 'ALL' như cũ.
+      count: c.questionMarkerCount > 0 ? c.questionMarkerCount : ('ALL' as const),
       sectionTitle: c.sectionTitle,
     }));
   }

@@ -1,6 +1,17 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  /* Hệ màu vai trò dùng xuyên suốt sản phẩm: Giáo viên = xanh chàm,
+     Học sinh = xanh ngọc, Phụ huynh = hổ phách. Trang chủ dùng lại đúng
+     bộ màu này thay vì màu xanh dương SaaS chung chung. */
+  --color-ink: #13203a;
+  --color-paper: #f6f3ec;
+  --color-teacher: #3c3399;
+  --color-student: #0e8f72;
+  --color-parent: #b5750a;
+}
+
 @layer base {
   :root {
     --font-display: 'Bricolage Grotesque', 'Plus Jakarta Sans', system-ui, sans-serif;
@@ -43,9 +54,29 @@
   animation: practice-pop 0.28s ease-out;
 }
 
+@keyframes landing-timer-tick {
+  0%, 92% { opacity: 1; }
+  93%, 100% { opacity: 0.45; }
+}
+
+@keyframes landing-progress-fill {
+  from { width: 8%; }
+  to { width: 68%; }
+}
+
+.animate-landing-timer {
+  animation: landing-timer-tick 1s steps(1, end) infinite;
+}
+
+.animate-landing-progress {
+  animation: landing-progress-fill 2.4s ease-out 0.2s both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-practice-shake,
-  .animate-practice-pop {
+  .animate-practice-pop,
+  .animate-landing-timer,
+  .animate-landing-progress {
     animation: none;
   }
 }

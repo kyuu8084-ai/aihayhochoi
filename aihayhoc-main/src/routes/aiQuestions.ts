@@ -151,6 +151,13 @@ function htmlToStructuredText(html: string): string {
     .replace(/<\/(?:p|div|tr|section|article|blockquote)>/gi, '\n\n')
     .replace(/<td[^>]*>([\s\S]*?)<\/td>/gi, '$1 | ')
     .replace(/<th[^>]*>([\s\S]*?)<\/th>/gi, '$1 | ')
+    // Chữ in đậm / gạch chân / tô nền trong Word thường là cách giáo viên đánh dấu đáp án
+    // đúng khi soạn đề có sẵn đáp án -> giữ lại dưới dạng ký hiệu văn bản cho AI nhận biết,
+    // thay vì xoá trắng theo định dạng HTML như trước (khiến AI không còn cách nào biết
+    // đáp án nào đã được đánh dấu sẵn trong file gốc).
+    .replace(/<(?:strong|b)[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, '≪ĐÁP_ÁN_ĐÚNG≫$1≪/ĐÁP_ÁN_ĐÚNG≫')
+    .replace(/<mark class="u-answer"[^>]*>([\s\S]*?)<\/mark>/gi, '≪ĐÁP_ÁN_ĐÚNG≫$1≪/ĐÁP_ÁN_ĐÚNG≫')
+    .replace(/<mark class="hl-answer"[^>]*>([\s\S]*?)<\/mark>/gi, '≪ĐÁP_ÁN_ĐÚNG≫$1≪/ĐÁP_ÁN_ĐÚNG≫')
     .replace(/<[^>]+>/g, '');
 
   return decodeBasicHtmlEntities(withHeadings)
@@ -200,10 +207,15 @@ async function extractTextFromDocumentBuffer(
     const { default: mammoth } = await import('mammoth');
     const extractedImages: ExtractedDocImage[] = [];
     let imgSeq = 0;
+    // Giữ lại định dạng gạch chân / tô nền (highlight) như các thẻ <mark> có class riêng,
+    // để htmlToStructuredText nhận diện và chuyển thành ký hiệu ≪ĐÁP_ÁN_ĐÚNG≫ cho AI.
+    // In đậm (<strong>/<b>) đã được mammoth giữ lại mặc định, không cần khai báo thêm.
+    const answerMarkerStyleMap = ['u => mark.u-answer', 'highlight => mark.hl-answer'];
     const htmlResult = await mammoth.convertToHtml(
       { buffer },
       shouldExtractImages
         ? {
+            styleMap: answerMarkerStyleMap,
             convertImage: mammoth.images.imgElement(async (image) => {
               if (extractedImages.length >= MAX_EXTRACTED_IMAGES_PER_DOC) {
                 return { src: '' };
@@ -223,6 +235,7 @@ async function extractTextFromDocumentBuffer(
             }),
           }
         : {
+            styleMap: answerMarkerStyleMap,
             convertImage: mammoth.images.imgElement(async () => ({ src: '' })),
           },
     );
@@ -525,6 +538,7 @@ async function runChunkPlanForBatch(params: {
           subjectName,
           chapter,
           questionType: config.questionType,
+          answerSource: config.answerSource,
           difficulty: config.difficulty,
           existingQuestionContents: acceptedContents,
           activeSectionTitle: step.sectionTitle ?? null,
@@ -638,6 +652,7 @@ async function runChunkPlanForBatch(params: {
             subjectName,
             chapter,
             questionType: config.questionType,
+          answerSource: config.answerSource,
             difficulty: config.difficulty,
             existingQuestionContents: acceptedContents,
             activeSectionTitle: step.sectionTitle ?? null,
@@ -703,6 +718,7 @@ async function runChunkPlanForBatch(params: {
             subjectName,
             chapter,
             questionType: config.questionType,
+          answerSource: config.answerSource,
             difficulty: config.difficulty,
             existingQuestionContents: acceptedContents,
             activeSectionTitle: richestStep.sectionTitle ?? null,
@@ -1011,15 +1027,22 @@ router.post(
             ? Math.min(500, Math.max(1, Math.round(rawCount)))
             : 20;
 
-      const rawType = String(req.body?.questionType ?? 'SINGLE_CHOICE').toUpperCase();
+      // Mặc định AUTO_DETECT (giữ nguyên dạng câu hỏi gốc theo file) thay vì ép cứng
+      // SINGLE_CHOICE — tránh biến câu đúng/sai hay điền số có sẵn trong file thành trắc nghiệm.
+      const rawType = String(req.body?.questionType ?? 'AUTO_DETECT').toUpperCase();
       const questionType: AiQuestionTypeRequest =
+        rawType === 'SINGLE_CHOICE' ||
         rawType === 'MULTI_CHOICE' ||
         rawType === 'TRUE_FALSE' ||
         rawType === 'TRUE_FALSE_GROUP' ||
         rawType === 'SHORT_ANSWER_NUMBER' ||
         rawType === 'MIXED'
           ? rawType
-          : 'SINGLE_CHOICE';
+          : 'AUTO_DETECT';
+
+      const rawAnswerSource = String(req.body?.answerSource ?? 'AI_DECIDE').toUpperCase();
+      const answerSource: 'AI_DECIDE' | 'FROM_FILE' =
+        rawAnswerSource === 'FROM_FILE' ? 'FROM_FILE' : 'AI_DECIDE';
 
       const rawDiff = String(req.body?.difficulty ?? 'MIXED').toUpperCase();
       const difficulty: AiDifficultyRequest =
@@ -1052,6 +1075,7 @@ router.post(
         generationMode,
         count,
         questionType,
+        answerSource,
         difficulty,
         scopeMode,
         pageRange: pageRange || undefined,

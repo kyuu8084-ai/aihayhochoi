@@ -496,7 +496,10 @@ export interface GeneratedBatchConfig {
     | 'TRUE_FALSE'
     | 'TRUE_FALSE_GROUP'
     | 'SHORT_ANSWER_NUMBER'
-    | 'MIXED';
+    | 'MIXED'
+    | 'AUTO_DETECT';
+  /** Nguồn xác định đáp án đúng khi trích câu hỏi có sẵn trong file. Mặc định AI_DECIDE. */
+  answerSource?: 'AI_DECIDE' | 'FROM_FILE';
   difficulty: 'EASY' | 'MEDIUM' | 'HARD' | 'MIXED';
   scopeMode: 'FULL' | 'EXCERPT' | 'PAGES';
   pageRange?: string;

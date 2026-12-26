@@ -122,12 +122,15 @@ QUY TẮC BẮT BUỘC:
 13. NHẬN DIỆN NHÓM / BÀI / CHƯƠNG / CÂU HỎI CHÙM ("groupTitle" & "groupContext"):
     - Trường hợp A — Tiêu đề bài/chương/phần/chủ đề (RẤT QUAN TRỌNG): Nếu tài liệu có tiêu đề phân nhóm như "BÀI 1: ĐỐI TƯỢNG, NHIỆM VỤ, PHƯƠNG PHÁP NGHIÊN CỨU MÔN HỌC", "CHƯƠNG 2: ...", "PHẦN I: ...", "CHỦ ĐỀ 1: ...", "I. ...", "UNIT 1: ..." thì BẮT BUỘC gán NGUYÊN VĂN tiêu đề đó (chuẩn hóa khoảng trắng gọn gàng) vào trường "groupTitle" cho TẤT CẢ các câu hỏi nằm dưới tiêu đề đó cho đến khi gặp tiêu đề mới! (Với tiêu đề bài/chương thông thường không kèm đoạn văn đọc hiểu, để "groupContext" là chuỗi rỗng "").
     - Trường hợp B — Câu hỏi chùm chung ngữ liệu: Nếu có từ 2 câu hỏi trở lên cùng dựa vào chung một đoạn văn, bài đọc, tình huống, bảng số liệu, hội thoại hoặc dữ kiện chung (ví dụ: "Đọc đoạn văn sau và trả lời các câu 1–4", "Read the following passage..."), hãy gán cùng một "groupTitle" ngắn gọn giống hệt nhau (ví dụ: "Đoạn văn 1: Quang hợp ở thực vật") và cùng một "groupContext" chứa đầy đủ nguyên văn đoạn ngữ liệu chung đó cho TẤT CẢ các câu hỏi thuộc nhóm.
-14. TRÍCH XUẤT ĐẦY ĐỦ 100% CÂU HỎI CÓ SẴN TRONG FILE:
+14. TRÍCH XUẤT ĐẦY ĐỦ 100% CÂU HỎI CÓ SẴN TRONG FILE — VÀ CHỈ ĐÚNG NHỮNG CÂU ĐÓ:
     - Nếu đoạn văn bản chứa sẵn danh sách câu hỏi (kể cả có nhiều khoảng trắng hoặc xuống dòng giữa nhãn số và nội dung như "Câu  1\\nĐối tượng được miễn học...", "Câu 1.", "Câu 1:", "Question 1:"), PHẢI trích xuất TOÀN BỘ từng câu hỏi theo đúng thứ tự, TUYỆT ĐỐI KHÔNG bỏ sót hay gộp bất kỳ câu nào.
+    - TUYỆT ĐỐI KHÔNG được tự sáng tác hay bịa thêm bất kỳ câu hỏi nào KHÔNG được đánh số sẵn trong đoạn, kể cả khi đoạn có xen thêm định nghĩa, lý thuyết, ví dụ minh họa hay ghi chú — những phần đó chỉ dùng để tham khảo/giải thích, KHÔNG được biến thành câu hỏi mới. Số câu hỏi bạn trả về cho một đoạn trích đề thi có sẵn phải khớp CHÍNH XÁC với số câu đã đánh số thực sự có trong đoạn đó, không nhiều hơn.
     - Giữ nguyên câu chữ đề bài và các phương án A/B/C/D/... (loại bỏ tiền tố "Câu 1", "A.", "B." thừa ở đầu mỗi phương án).
     - Nếu tệp KHÔNG đánh dấu sẵn đáp án đúng (không in đậm/gạch chân/không có bảng đáp án), hãy vận dụng kiến thức chuẩn của môn học để xác định chính xác đáp án đúng và giải thích rõ ràng vì sao đáp án đó đúng — tuyệt đối KHÔNG bỏ qua câu hỏi chỉ vì thiếu ký hiệu đáp án.
-    - Nếu file có cả câu nhiều đáp án, đúng/sai (a,b,c,d), hay trả lời số, hãy gán đúng "type" tương ứng để không làm mất câu hỏi.
-15. GẮN HÌNH ẢNH CHO CÂU HỎI ("imageId"):
+    - TUYỆT ĐỐI KHÔNG tự ý ép mọi câu hỏi về cùng một dạng. Nếu một câu trong file vốn là câu hỏi nhiều đáp án đúng, đúng/sai (a,b,c,d), hay yêu cầu điền kết quả số, PHẢI giữ nguyên đúng "type" tương ứng (MULTI_CHOICE / TRUE_FALSE_GROUP / SHORT_ANSWER_NUMBER) của câu đó — không được chuyển nó thành SINGLE_CHOICE 4 đáp án chỉ vì đó là dạng phổ biến nhất.
+15. KÝ HIỆU ĐÁP ÁN ĐƯỢC ĐÁNH DẤU TRONG TÀI LIỆU GỐC:
+    - Một số đoạn trích có thể chứa văn bản được bọc trong ký hiệu ≪ĐÁP_ÁN_ĐÚNG≫...≪/ĐÁP_ÁN_ĐÚNG≫ — đây là phần chữ vốn được in đậm, gạch chân hoặc tô nền màu trong tài liệu Word gốc (thường do giáo viên dùng để đánh dấu đáp án đúng khi soạn đề có sẵn đáp án). Ký hiệu này KHÔNG phải nội dung câu hỏi, không chép nó vào "content"/"options". Cách sử dụng thông tin này được quy định cụ thể trong phần "Nguồn xác định đáp án" ở hướng dẫn bên dưới mỗi đoạn tài liệu.
+16. GẮN HÌNH ẢNH CHO CÂU HỎI ("imageId"):
     - Nếu trong văn bản có mã hình ảnh dạng [[IMAGE:IMG_1]], [[IMAGE:IMG_2]], ... nằm ngay trong câu hỏi đó (hoặc ngay dưới đề bài, hoặc ở dòng [Hình đính kèm trang ...:] tương ứng với câu có đề cập "hình bên", "hình vẽ", "đồ thị", "sơ đồ", "hình dưới đây", "bảng sau", ...), hãy trả về mã đó (VD: "IMG_1", KHÔNG kèm dấu ngoặc [[IMAGE:...]]) trong trường "imageId" của đúng câu hỏi đó.
     - TUYỆT ĐỐI KHÔNG chép chuỗi [[IMAGE:...]] vào trường "content", "options", "statements" hay "explanation".
     - Nếu câu hỏi không có hình ảnh liên quan, để "imageId" là chuỗi rỗng "".`;
@@ -146,6 +149,8 @@ function describeRequestedType(type: AiQuestionTypeRequest): string {
       return 'Chỉ tạo câu hỏi Trả lời ngắn dạng số (SHORT_ANSWER_NUMBER: học sinh tự điền kết quả số vào ô, trả về numericConfig với correctAnswer chuẩn xác).';
     case 'MIXED':
       return 'Tạo hỗn hợp các dạng câu hỏi: khoảng 50% SINGLE_CHOICE, 15% MULTI_CHOICE, 20% TRUE_FALSE_GROUP (4 ý a,b,c,d), 15% SHORT_ANSWER_NUMBER (điền số).';
+    case 'AUTO_DETECT':
+      return 'KHÔNG ép tất cả câu hỏi về cùng một dạng. Với MỖI câu hỏi có sẵn trong tài liệu, hãy giữ NGUYÊN dạng câu hỏi gốc của chính câu đó: câu có các phương án A/B/C/D với đúng 1 đáp án đúng -> SINGLE_CHOICE; câu yêu cầu chọn nhiều hơn 1 đáp án đúng -> MULTI_CHOICE; câu có cấu trúc 1 câu dẫn kèm các mệnh đề a)/b)/c)/d) yêu cầu xác định Đúng/Sai từng ý -> TRUE_FALSE_GROUP; câu chỉ có 2 lựa chọn Đúng/Sai -> TRUE_FALSE; câu yêu cầu điền một con số kết quả, không có phương án để chọn -> SHORT_ANSWER_NUMBER. Chỉ khi đoạn tài liệu là lý thuyết/giáo trình thuần túy không có câu hỏi dạng cố định sẵn, hãy tự chọn dạng SINGLE_CHOICE làm mặc định khi tạo câu hỏi mới.';
   }
 }
 
@@ -300,6 +305,8 @@ export async function generateQuestionsFromChunk(params: {
   activeSectionTitle?: string | null;
   questionType: AiQuestionTypeRequest;
   difficulty: AiDifficultyRequest;
+  /** Nguồn xác định đáp án đúng. Mặc định AI_DECIDE nếu không truyền. */
+  answerSource?: 'AI_DECIDE' | 'FROM_FILE';
   existingQuestionContents?: string[];
   imageMap?: Map<string, string> | Record<string, string>;
 }): Promise<NormalizedGeneratedQuestion[]> {
@@ -320,17 +327,23 @@ export async function generateQuestionsFromChunk(params: {
   const countInstruction =
     params.count === 'ALL'
       ? `Số lượng câu hỏi: TẠO/TRÍCH XUẤT HẾT TẤT CẢ 100% câu hỏi từ đoạn tài liệu này (KHÔNG bỏ sót bất kỳ câu đánh số nào như "Câu 1", "Câu  2", ... hay bất kỳ định nghĩa, công thức, ý chính nào).`
-      : `Số lượng câu hỏi cần tạo từ đoạn văn bản này: ${params.count} câu.`;
+      : `Số lượng câu hỏi: ĐÚNG ${params.count} câu — không nhiều hơn, không ít hơn. Nếu đoạn tài liệu này là trích đoạn đề thi/ngân hàng câu hỏi có sẵn (các câu đã đánh số kèm phương án), đây là số câu đã đánh số đếm được thực tế trong đoạn: PHẢI trích xuất ĐÚNG ${params.count} câu đó, TUYỆT ĐỐI KHÔNG tự sáng tác thêm câu nào khác dù đoạn có xen thêm lý thuyết/định nghĩa giữa các câu. Nếu đoạn tài liệu là nội dung lý thuyết/giáo trình thuần túy (không có câu đánh số sẵn), hãy tạo tối đa ${params.count} câu hỏi chất lượng cao bám sát nội dung (nếu đoạn quá ngắn không đủ ý nghĩa để tạo đủ số câu, chỉ tạo số câu thực sự có giá trị, không độn thêm câu vụn vặt).`;
 
   const endingInstruction =
     params.count === 'ALL'
       ? `Hãy trả về đầy đủ toàn bộ từng câu hỏi có trong đoạn tài liệu trên kèm đúng "groupTitle" của nhóm/bài chứa câu hỏi đó.`
-      : `Hãy tạo tối đa ${params.count} câu hỏi chất lượng cao (nếu đoạn văn bản ngắn không đủ kiến thức để tạo đủ ${params.count} câu khác biệt, chỉ tạo số câu thực sự có ý nghĩa).`;
+      : `Trả về đúng số câu đã nêu ở trên, kèm đúng "groupTitle" của nhóm/bài chứa từng câu hỏi.`;
+
+  const answerSourceInstruction =
+    params.answerSource === 'FROM_FILE'
+      ? `Nguồn xác định đáp án: BẮT BUỘC chọn đáp án đúng theo đúng dấu hiệu đã có sẵn trong tài liệu gốc. Nếu một phương án/mệnh đề nằm trong ký hiệu ≪ĐÁP_ÁN_ĐÚNG≫...≪/ĐÁP_ÁN_ĐÚNG≫ (tương ứng chữ in đậm/gạch chân/tô nền trong file gốc), đó CHẮC CHẮN là đáp án đúng của câu đó — gán "isCorrect": true / "isCorrectTrue" tương ứng cho đúng phương án đó, TUYỆT ĐỐI KHÔNG tự ý chọn đáp án khác dù bạn cho rằng đáp án đó không đúng về mặt học thuật. Nếu một câu hỏi cụ thể không có phương án nào được đánh dấu như vậy (file không tô sẵn đáp án cho câu đó), hãy quay lại dùng kiến thức chuẩn của môn học để xác định đáp án đúng cho riêng câu đó.`
+      : `Nguồn xác định đáp án: Luôn tự xác định đáp án đúng bằng kiến thức chuẩn của môn học. Nếu trong tài liệu có ký hiệu ≪ĐÁP_ÁN_ĐÚNG≫...≪/ĐÁP_ÁN_ĐÚNG≫, đó chỉ là định dạng còn sót lại từ file gốc (in đậm/gạch chân vì lý do khác, không chắc là đáp án) — KHÔNG mặc định coi đó là đáp án đúng, vẫn phải tự kiểm chứng bằng kiến thức chuyên môn trước khi quyết định.`;
 
   const userPrompt = `Môn học: ${params.subjectName}${params.chapter ? `\nChương/Chuyên đề: ${params.chapter}` : ''}${sectionHint}
 ${countInstruction}
 Yêu cầu dạng câu hỏi: ${describeRequestedType(params.questionType)}
-Yêu cầu độ khó: ${describeRequestedDifficulty(params.difficulty)}${existingHint}
+Yêu cầu độ khó: ${describeRequestedDifficulty(params.difficulty)}
+${answerSourceInstruction}${existingHint}
 
 NỘI DUNG TÀI LIỆU NGUỒN:
 """

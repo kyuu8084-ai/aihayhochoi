@@ -212,8 +212,15 @@ export function TeacherGenerateQuestionsPage() {
   const [generationMode, setGenerationMode] = useState<'AUTO_ALL' | 'FIXED_COUNT'>('AUTO_ALL');
   const [count, setCount] = useState<number>(20);
   const [questionType, setQuestionType] = useState<
-    'SINGLE_CHOICE' | 'MULTI_CHOICE' | 'TRUE_FALSE_GROUP' | 'SHORT_ANSWER_NUMBER' | 'TRUE_FALSE' | 'MIXED'
-  >('SINGLE_CHOICE');
+    | 'SINGLE_CHOICE'
+    | 'MULTI_CHOICE'
+    | 'TRUE_FALSE_GROUP'
+    | 'SHORT_ANSWER_NUMBER'
+    | 'TRUE_FALSE'
+    | 'MIXED'
+    | 'AUTO_DETECT'
+  >('AUTO_DETECT');
+  const [answerSource, setAnswerSource] = useState<'AI_DECIDE' | 'FROM_FILE'>('AI_DECIDE');
   const [difficulty, setDifficulty] = useState<'EASY' | 'MEDIUM' | 'HARD' | 'MIXED'>('MIXED');
   const [scopeMode, setScopeMode] = useState<'FULL' | 'PAGES' | 'EXCERPT'>('FULL');
   const [pageRange, setPageRange] = useState('');
@@ -446,6 +453,7 @@ export function TeacherGenerateQuestionsPage() {
       formData.append('generationMode', generationMode);
       formData.append('count', generationMode === 'AUTO_ALL' ? 'ALL' : String(count));
       formData.append('questionType', questionType);
+      formData.append('answerSource', answerSource);
       formData.append('difficulty', difficulty);
       formData.append('scopeMode', scopeMode);
       if (scopeMode === 'PAGES' && pageRange.trim()) formData.append('pageRange', pageRange.trim());
@@ -915,6 +923,7 @@ export function TeacherGenerateQuestionsPage() {
                   onChange={(e) => setQuestionType(e.target.value as typeof questionType)}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
+                  <option value="AUTO_DETECT">Giữ nguyên theo file (khuyên dùng)</option>
                   <option value="SINGLE_CHOICE">1 đáp án đúng</option>
                   <option value="MULTI_CHOICE">Nhiều đáp án đúng</option>
                   <option value="TRUE_FALSE_GROUP">Đúng / Sai nhiều ý (a, b, c, d)</option>
@@ -922,6 +931,27 @@ export function TeacherGenerateQuestionsPage() {
                   <option value="TRUE_FALSE">Đúng / Sai (1 ý)</option>
                   <option value="MIXED">Hỗn hợp (tự chia dạng 2025)</option>
                 </select>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  "Giữ nguyên theo file": mỗi câu giữ đúng dạng gốc, không ép về cùng 1 dạng.
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="ai-answer-source" className="block text-xs font-semibold mb-1.5">
+                  Nguồn đáp án
+                </label>
+                <select
+                  id="ai-answer-source"
+                  value={answerSource}
+                  onChange={(e) => setAnswerSource(e.target.value as typeof answerSource)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="AI_DECIDE">AI nhận diện câu đúng nhất</option>
+                  <option value="FROM_FILE">Lựa chọn đáp án theo file (đã tô sẵn)</option>
+                </select>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  "Theo file": bắt buộc AI chọn đúng đáp án đã in đậm/gạch chân/tô nền sẵn trong file Word.
+                </p>
               </div>
 
               <div>
