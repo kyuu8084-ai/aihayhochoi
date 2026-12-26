@@ -10,7 +10,12 @@ const PRIMARY_MODEL = 'gemini-3.5-flash-lite';
 const TERTIARY_MODEL = 'gemini-helium';
 const FALLBACK_MODEL = 'gemini-4-hydrogen';
 
-const QUESTION_GEN_MODELS = [PRIMARY_MODEL, TERTIARY_MODEL, FALLBACK_MODEL];
+// Tạo câu hỏi cần suy luận học thuật chính xác (chọn đúng đáp án, sinh phương án nhiễu hợp lý)
+// nên ưu tiên model mạnh nhất (gemini-helium) trước, KHÔNG dùng flash-lite (rẻ/nhanh nhất
+// nhưng yếu nhất) làm model chính như trước nữa. Cả 3 model đều miễn phí trên gói free tier,
+// chỉ khác giới hạn số lượt gọi/phút — flash-lite lùi xuống cuối làm phương án dự phòng khi
+// 2 model mạnh hơn bị giới hạn tốc độ (rate limit) lúc xử lý file lớn, nhiều chunk liên tiếp.
+const QUESTION_GEN_MODELS = [TERTIARY_MODEL, FALLBACK_MODEL, PRIMARY_MODEL];
 const ESSAY_OCR_MODELS = [FALLBACK_MODEL, TERTIARY_MODEL, PRIMARY_MODEL];
 
 function getAiClient(): GoogleGenAI {
