@@ -361,15 +361,42 @@ async function extractTextFromDocumentBuffer(
 const MAX_AUTO_QUESTIONS = 1000;
 const INTER_CHUNK_DELAY_MS = 600;
 const RETRY_PASS_COOLDOWN_MS = 4000;
-// Vercel giới hạn mỗi lần gọi hàm tối đa 300s (5 phút). Tự dừng sớm ở mốc này (còn dư ~1 phút
-// an toàn cho phần trích xuất/chunk + ghi DB + trả response) thay vì để Vercel đột ngột giết
-// tiến trình giữa chừng không kịp lưu trạng thái — rồi báo cho client tự gọi tiếp đợt kế,
-// thay vì chạy "nền" không kiểm soát được trên môi trường serverless.
-const CHUNK_PROCESSING_TIME_BUDGET_MS = 4 * 60 * 1000;
+// Vercel giới hạn mỗi lần gọi hàm tối đa 300s (5 phút). TRƯỚC ĐÂY để hạn mức 4 phút (240s) —
+// quá dài: request upload ban đầu (POST /generate-from-file) AWAIT thẳng processBatchAsync
+// nên trình duyệt bị treo ở màn "Đang gửi tài liệu..." SUỐT 4 PHÚT không có tiến trình gì hiện
+// ra, và nếu rủi ro một vài chunk bị chậm bất thường (Gemini quay lại nhiều model dự phòng),
+// tổng thời gian có thể chạm trần 300s thật sự của Vercel khiến hàm bị KILL giữa chừng — khi đó
+// batch bị kẹt ở "PROCESSING" vĩnh viễn (không responses nào được trả, không lưu được trạng thái
+// PAUSED), đúng triệu chứng "tải lên quài không xong". Rút ngắn mạnh xuống 25s: mỗi đợt luôn trả
+// kết quả rất nhanh (dư gần 275s an toàn so với trần 300s), người dùng thấy tiến trình gần như
+// ngay lập tức, và cơ chế tự "Tạo tiếp" (xem /retry + useEffect theo dõi status PAUSED ở frontend)
+// nối các đợt ngắn lại với nhau cho tới khi xong toàn bộ tài liệu.
+const CHUNK_PROCESSING_TIME_BUDGET_MS = 25 * 1000;
+// Số phần được gọi Gemini song song trong mỗi đợt. Bù lại việc rút ngắn hạn mức thời gian ở trên
+// (để vẫn xử lý được nhiều phần trong 1 đợt ngắn): các phần độc lập với nhau, chỉ cần so trùng lặp
+// sau khi có kết quả, nên xử lý song song giúp hoàn thành nhiều phần hơn trong cùng một khung giờ.
+const CHUNK_CONCURRENCY = 6;
 const activeBatchJobs = new Set<number>();
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Ép cứng số câu hỏi trả về không vượt quá `expectedCount` khi đoạn tài liệu là
+ * trích đoạn đề thi có sẵn (đã đếm được chính xác số "Câu N" trong đoạn).
+ * Hướng dẫn "ĐÚNG N câu" trong prompt chỉ là chỉ dẫn cho mô hình AI, mô hình vẫn
+ * có thể trả về nhiều hơn (vd: tách 1 câu nhiều ý thành nhiều câu, hoặc đọc nhầm
+ * ranh giới câu) -> nếu không chặn ở code, số câu lưu vào ngân hàng sẽ vượt số câu
+ * thực tế có trong file (vd: file có 258 câu nhưng hệ thống tạo ra 264 câu).
+ * Giữ nguyên thứ tự để không cắt mất câu đầu tiên của đoạn.
+ */
+function capGeneratedQuestionsToExpectedCount<T>(items: T[], expectedCount: number | 'ALL'): T[] {
+  if (expectedCount === 'ALL' || !Number.isFinite(expectedCount) || expectedCount <= 0) {
+    return items;
+  }
+  if (items.length <= expectedCount) return items;
+  return items.slice(0, expectedCount);
 }
 
 function computeResumeChunkIndices(
@@ -519,54 +546,109 @@ async function runChunkPlanForBatch(params: {
       })
       .where(eq(generatedBatches.id, batchId));
 
-    // Pass 1: Process target chunks with pacing delay; collect transient failures for pass 2
-    for (let stepIdx = 0; stepIdx < targetIndices.length; stepIdx++) {
+    // Pass 1: Process target chunks in small concurrent groups (bù lại hạn mức thời gian đã rút
+    // ngắn), kiểm tra hạn mức thời gian GIỮA CÁC NHÓM. Trong mỗi nhóm, kết quả được xử lý (dedupe +
+    // lưu DB) THEO ĐÚNG THỨ TỰ chunkIdx để acceptedEntries/acceptedContents tích lũy đúng thứ tự
+    // tài liệu, giữ hành vi dedupe nhất quán.
+    for (let batchStart = 0; batchStart < targetIndices.length; batchStart += CHUNK_CONCURRENCY) {
       if (mode === 'AUTO_ALL' && generatedTotal >= MAX_AUTO_QUESTIONS) {
         break;
       }
       if (isOverTimeBudget()) {
         timeBudgetExceeded = true;
-        // Toàn bộ các phần chưa xử lý tới (kể cả phần đang dở ở stepIdx này) coi như "chưa
+        // Toàn bộ các phần chưa xử lý tới (kể cả nhóm đang dở ở batchStart này) coi như "chưa
         // thử" trong đợt này, gộp vào failedChunkIndices để đợt gọi tiếp theo (tự động từ
         // frontend) nhặt lại đúng các phần còn thiếu qua cơ chế resume đã có sẵn.
-        for (let rest = stepIdx; rest < targetIndices.length; rest++) {
+        for (let rest = batchStart; rest < targetIndices.length; rest++) {
           if (!completedSet.has(targetIndices[rest])) stillFailed.push(targetIndices[rest]);
         }
         break;
       }
 
-      const chunkIdx = targetIndices[stepIdx];
-      const step = plan[chunkIdx];
-      if (!step || !step.chunkText) {
-        completedSet.add(chunkIdx);
-        continue;
-      }
+      const groupIndices = targetIndices.slice(batchStart, batchStart + CHUNK_CONCURRENCY);
+      if (groupIndices.length === 0) break;
 
-      if (stepIdx > 0) {
+      if (batchStart > 0) {
         await sleep(INTER_CHUNK_DELAY_MS);
-        await db
-          .update(generatedBatches)
-          .set({
-            progressMessage: `Đang xử lý phần ${chunkIdx + 1}/${plan.length} của tài liệu...`,
-          })
-          .where(eq(generatedBatches.id, batchId));
       }
+      await db
+        .update(generatedBatches)
+        .set({
+          progressMessage:
+            groupIndices.length > 1
+              ? `Đang xử lý song song các phần ${groupIndices[0] + 1}-${groupIndices[groupIndices.length - 1] + 1}/${plan.length}...`
+              : `Đang xử lý phần ${groupIndices[0] + 1}/${plan.length} của tài liệu...`,
+        })
+        .where(eq(generatedBatches.id, batchId));
 
-      try {
-        const rawGenerated = await generateQuestionsFromChunk({
-          chunkText: step.chunkText,
-          count: step.count,
-          subjectName,
-          chapter,
-          questionType: config.questionType,
-          answerSource: config.answerSource,
-          difficulty: config.difficulty,
-          existingQuestionContents: acceptedContents,
-          activeSectionTitle: step.sectionTitle ?? null,
-          imageMap,
-        });
+      // Mỗi lời gọi tự bắt lỗi riêng để Promise.all không bị fail-fast và vẫn giữ được
+      // đúng chunkIdx tương ứng với từng kết quả (không dùng allSettled vì cần gắn chunkIdx).
+      const groupResults = await Promise.all(
+        groupIndices.map(async (chunkIdx) => {
+          const step = plan[chunkIdx];
+          if (!step || !step.chunkText) {
+            return { chunkIdx, skip: true as const };
+          }
+          try {
+            const rawGenerated = await generateQuestionsFromChunk({
+              chunkText: step.chunkText,
+              count: step.count,
+              subjectName,
+              chapter,
+              questionType: config.questionType,
+              answerSource: config.answerSource,
+              difficulty: config.difficulty,
+              existingQuestionContents: acceptedContents,
+              activeSectionTitle: step.sectionTitle ?? null,
+              imageMap,
+            });
+            return { chunkIdx, skip: false as const, rawGenerated, error: null };
+          } catch (chunkErr) {
+            return { chunkIdx, skip: false as const, rawGenerated: null, error: chunkErr };
+          }
+        }),
+      );
 
-        let uniqueQuestions = deduplicateGeneratedQuestions(rawGenerated, acceptedEntries, 0.88);
+      for (const result of groupResults) {
+        if (mode === 'AUTO_ALL' && generatedTotal >= MAX_AUTO_QUESTIONS) {
+          completedSet.add(result.chunkIdx);
+          continue;
+        }
+
+        if (result.skip) {
+          completedSet.add(result.chunkIdx);
+          continue;
+        }
+
+        const { chunkIdx, rawGenerated, error } = result;
+        const step = plan[chunkIdx];
+
+        if (error) {
+          if (!isTransientGeminiError(error)) {
+            throw error;
+          }
+          lastTransientError = error;
+          retryQueue.push(chunkIdx);
+          console.warn(
+            `AI batch #${batchId} chunk ${chunkIdx + 1}/${plan.length} transient error (queued for retry pass):`,
+            error instanceof Error ? error.message : String(error),
+          );
+          await persistBatchProgress({
+            batchId,
+            config,
+            progressMessage: `Phần ${chunkIdx + 1}/${plan.length} đang bận, tạm chuyển sang phần tiếp theo...`,
+            completedSet,
+            failedList: retryQueue,
+            totalChunks: plan.length,
+            usedOcr,
+          });
+          continue;
+        }
+
+        // Ép cứng không vượt quá số câu đã đánh số thực sự đếm được trong đoạn này
+        // (step.count), phòng trường hợp AI trả về nhiều hơn hướng dẫn trong prompt.
+        const cappedGenerated = capGeneratedQuestionsToExpectedCount(rawGenerated ?? [], step.count);
+        let uniqueQuestions = deduplicateGeneratedQuestions(cappedGenerated, acceptedEntries, 0.88);
         if (mode === 'AUTO_ALL' && generatedTotal + uniqueQuestions.length > MAX_AUTO_QUESTIONS) {
           uniqueQuestions = uniqueQuestions.slice(0, MAX_AUTO_QUESTIONS - generatedTotal);
         }
@@ -602,25 +684,6 @@ async function runChunkPlanForBatch(params: {
           batchId,
           config,
           progressMessage: `Đã xong phần ${chunkIdx + 1}/${plan.length} (${generatedTotal} câu hỏi)...`,
-          completedSet,
-          failedList: retryQueue,
-          totalChunks: plan.length,
-          usedOcr,
-        });
-      } catch (chunkErr) {
-        if (!isTransientGeminiError(chunkErr)) {
-          throw chunkErr;
-        }
-        lastTransientError = chunkErr;
-        retryQueue.push(chunkIdx);
-        console.warn(
-          `AI batch #${batchId} chunk ${chunkIdx + 1}/${plan.length} transient error (queued for retry pass):`,
-          chunkErr instanceof Error ? chunkErr.message : String(chunkErr),
-        );
-        await persistBatchProgress({
-          batchId,
-          config,
-          progressMessage: `Phần ${chunkIdx + 1}/${plan.length} đang bận, tạm chuyển sang phần tiếp theo...`,
           completedSet,
           failedList: retryQueue,
           totalChunks: plan.length,
@@ -687,7 +750,8 @@ async function runChunkPlanForBatch(params: {
             imageMap,
           });
 
-          let uniqueQuestions = deduplicateGeneratedQuestions(rawGenerated, acceptedEntries, 0.88);
+          const cappedGenerated = capGeneratedQuestionsToExpectedCount(rawGenerated, step.count);
+          let uniqueQuestions = deduplicateGeneratedQuestions(cappedGenerated, acceptedEntries, 0.88);
           if (mode === 'AUTO_ALL' && generatedTotal + uniqueQuestions.length > MAX_AUTO_QUESTIONS) {
             uniqueQuestions = uniqueQuestions.slice(0, MAX_AUTO_QUESTIONS - generatedTotal);
           }
@@ -753,10 +817,11 @@ async function runChunkPlanForBatch(params: {
             activeSectionTitle: richestStep.sectionTitle ?? null,
             imageMap,
           });
-          const uniqueExtra = deduplicateGeneratedQuestions(extra, acceptedEntries, 0.88).slice(
-            0,
-            remaining,
-          );
+          const uniqueExtra = deduplicateGeneratedQuestions(
+            capGeneratedQuestionsToExpectedCount(extra, remaining),
+            acceptedEntries,
+            0.88,
+          ).slice(0, remaining);
           if (uniqueExtra.length > 0) {
             await db.insert(generatedQuestions).values(
               uniqueExtra.map((q) => ({

@@ -563,7 +563,13 @@ export function deduplicateGeneratedQuestions<
         const optSim = computeQuestionSimilarity(prev.optSig.replace(/\|\|/g, ' '), itemOptSig.replace(/\|\|/g, ' '));
         return contentSim >= 0.96 && optSim >= 0.85;
       }
-      return contentSim >= Math.max(0.92, threshold);
+      // Khi không có đủ dữ liệu "options" để so khớp (hoặc cả 2 đều rỗng), so khớp
+      // thẳng theo threshold được truyền vào. Trước đây bị ép cứng >= 0.92 bất kể
+      // threshold là bao nhiêu (vd gọi với 0.88 vẫn bị nâng lên 0.92), khiến nhiều
+      // câu hỏi gần như trùng hệt nhau (chỉ khác vài từ) không bị coi là trùng lặp
+      // -> lọt vào ngân hàng câu hỏi làm tổng số câu tạo ra vượt số câu thực tế có
+      // trong file nguồn.
+      return contentSim >= threshold;
     });
     if (!isDuplicate) {
       accepted.push(item);
