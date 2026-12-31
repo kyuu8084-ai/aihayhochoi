@@ -103,7 +103,7 @@ interface BatchDetail {
   progressStage: 'EXTRACTING' | 'ANALYZING' | 'GENERATING' | 'DONE' | 'FAILED';
   progressMessage: string | null;
   errorMessage: string | null;
-  status: 'PROCESSING' | 'DONE' | 'FAILED';
+  status: 'PROCESSING' | 'PAUSED' | 'DONE' | 'FAILED';
   createdAt: string;
 }
 
@@ -119,7 +119,7 @@ interface BatchSummary {
     totalChunks?: number;
   };
   progressStage: string;
-  status: 'PROCESSING' | 'DONE' | 'FAILED';
+  status: 'PROCESSING' | 'PAUSED' | 'DONE' | 'FAILED';
   generatedCount: number;
   savedCount: number;
   createdAt: string;
@@ -339,6 +339,26 @@ export function TeacherGenerateQuestionsPage() {
     }, 1200);
     return () => window.clearInterval(timer);
   }, [activeBatchId, batchDetail?.status, fetchBatchDetail]);
+
+  // File lớn được xử lý theo nhiều đợt ngắn (mỗi đợt có hạn mức thời gian riêng để không chạm
+  // trần thời gian chạy hàm của máy chủ). Khi 1 đợt dừng ở trạng thái PAUSED (chưa xong hẳn,
+  // không phải lỗi), tự động gọi tiếp đợt kế — người dùng không cần tự bấm "Tạo tiếp".
+  const autoRetryCountRef = useRef(0);
+  useEffect(() => {
+    if (batchDetail?.status !== 'PAUSED') {
+      autoRetryCountRef.current = 0;
+      return;
+    }
+    if (retryingBatch) return;
+    const MAX_AUTO_RETRIES = 60;
+    if (autoRetryCountRef.current >= MAX_AUTO_RETRIES) {
+      setError('Đã tự động tiếp tục nhiều lần nhưng tài liệu vẫn chưa xử lý xong. Bấm "Tạo tiếp phần còn lại" để thử lại thủ công.');
+      return;
+    }
+    autoRetryCountRef.current += 1;
+    void handleRetryBatch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [batchDetail?.status, retryingBatch]);
 
   // Refresh batch list when active batch finishes
   useEffect(() => {
@@ -1092,7 +1112,12 @@ export function TeacherGenerateQuestionsPage() {
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={
+                submitting ||
+                retryingBatch ||
+                batchDetail?.status === 'PROCESSING' ||
+                batchDetail?.status === 'PAUSED'
+              }
               className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-700 text-white text-sm font-semibold disabled:opacity-60"
             >
               {submitting ? (
@@ -1139,7 +1164,7 @@ export function TeacherGenerateQuestionsPage() {
                         </div>
                         <div className="flex items-center justify-between gap-2 mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                           <span className="truncate">
-                            {b.subjectName} · {b.status === 'PROCESSING' ? 'Đang xử lý' : b.status === 'FAILED' ? 'Lỗi' : `Đã lưu ${b.savedCount}`}
+                            {b.subjectName} · {b.status === 'PROCESSING' || b.status === 'PAUSED' ? 'Đang xử lý' : b.status === 'FAILED' ? 'Lỗi' : `Đã lưu ${b.savedCount}`}
                           </span>
                           <span className="shrink-0">{formatDateTimeVi(b.createdAt)}</span>
                         </div>
@@ -1189,7 +1214,7 @@ export function TeacherGenerateQuestionsPage() {
                     </span>
                   </div>
 
-                  {batchDetail.status === 'PROCESSING' && (
+                  {(batchDetail.status === 'PROCESSING' || batchDetail.status === 'PAUSED') && (
                     <div className="space-y-2 pt-1">
                       <div className="flex items-center justify-between text-xs font-semibold text-blue-700 dark:text-blue-400">
                         <span className="flex items-center gap-2">

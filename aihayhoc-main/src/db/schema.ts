@@ -548,8 +548,12 @@ export const generatedBatches = pgTable('generated_batches', {
   progressStage: text('progress_stage').notNull().default('EXTRACTING'), // 'EXTRACTING' | 'ANALYZING' | 'GENERATING' | 'DONE' | 'FAILED'
   progressMessage: text('progress_message'),
   errorMessage: text('error_message'),
-  status: text('status').notNull().default('PROCESSING'), // 'PROCESSING' | 'DONE' | 'FAILED'
+  status: text('status').notNull().default('PROCESSING'), // 'PROCESSING' | 'PAUSED' | 'DONE' | 'FAILED'
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  // Cập nhật mỗi lần có tiến triển thật (xong 1 chunk) -> dùng để phát hiện tiến trình
+  // thực sự bị treo (Vercel giết hàm giữa chừng), thay vì so với createdAt đã quá cũ
+  // ngay cả khi batch vẫn đang chạy bình thường.
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
 export const generatedQuestions = pgTable('generated_questions', {

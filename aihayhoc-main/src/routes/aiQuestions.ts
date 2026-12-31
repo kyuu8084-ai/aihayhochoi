@@ -361,6 +361,11 @@ async function extractTextFromDocumentBuffer(
 const MAX_AUTO_QUESTIONS = 1000;
 const INTER_CHUNK_DELAY_MS = 600;
 const RETRY_PASS_COOLDOWN_MS = 4000;
+// Vercel giới hạn mỗi lần gọi hàm tối đa 300s (5 phút). Tự dừng sớm ở mốc này (còn dư ~1 phút
+// an toàn cho phần trích xuất/chunk + ghi DB + trả response) thay vì để Vercel đột ngột giết
+// tiến trình giữa chừng không kịp lưu trạng thái — rồi báo cho client tự gọi tiếp đợt kế,
+// thay vì chạy "nền" không kiểm soát được trên môi trường serverless.
+const CHUNK_PROCESSING_TIME_BUDGET_MS = 4 * 60 * 1000;
 const activeBatchJobs = new Set<number>();
 
 function sleep(ms: number): Promise<void> {
@@ -461,6 +466,9 @@ async function runChunkPlanForBatch(params: {
   subjectName: string;
   chapter: string | null;
   usedOcr: boolean;
+  /** Date.now() tại thời điểm request bắt đầu (tính cả thời gian trích xuất file trước đó),
+   * dùng để tự dừng sớm trước khi chạm trần thời gian của Vercel. */
+  startedAt: number;
 }): Promise<void> {
   const {
     batchId,
@@ -472,6 +480,7 @@ async function runChunkPlanForBatch(params: {
     subjectName,
     chapter,
     usedOcr,
+    startedAt,
   } = params;
 
   const mode: 'AUTO_ALL' | 'FIXED_COUNT' =
@@ -492,6 +501,8 @@ async function runChunkPlanForBatch(params: {
   const retryQueue: number[] = [];
   const stillFailed: number[] = [];
   let lastTransientError: unknown = null;
+  let timeBudgetExceeded = false;
+  const isOverTimeBudget = () => Date.now() - startedAt > CHUNK_PROCESSING_TIME_BUDGET_MS;
 
   try {
     const totalToProcess = targetIndices.length;
@@ -511,6 +522,16 @@ async function runChunkPlanForBatch(params: {
     // Pass 1: Process target chunks with pacing delay; collect transient failures for pass 2
     for (let stepIdx = 0; stepIdx < targetIndices.length; stepIdx++) {
       if (mode === 'AUTO_ALL' && generatedTotal >= MAX_AUTO_QUESTIONS) {
+        break;
+      }
+      if (isOverTimeBudget()) {
+        timeBudgetExceeded = true;
+        // Toàn bộ các phần chưa xử lý tới (kể cả phần đang dở ở stepIdx này) coi như "chưa
+        // thử" trong đợt này, gộp vào failedChunkIndices để đợt gọi tiếp theo (tự động từ
+        // frontend) nhặt lại đúng các phần còn thiếu qua cơ chế resume đã có sẵn.
+        for (let rest = stepIdx; rest < targetIndices.length; rest++) {
+          if (!completedSet.has(targetIndices[rest])) stillFailed.push(targetIndices[rest]);
+        }
         break;
       }
 
@@ -626,6 +647,13 @@ async function runChunkPlanForBatch(params: {
           }
           break;
         }
+        if (isOverTimeBudget()) {
+          timeBudgetExceeded = true;
+          for (let rest = rIdx; rest < retryQueue.length; rest++) {
+            stillFailed.push(retryQueue[rest]);
+          }
+          break;
+        }
 
         const chunkIdx = retryQueue[rIdx];
         const step = plan[chunkIdx];
@@ -703,6 +731,7 @@ async function runChunkPlanForBatch(params: {
 
     // Supplementary pass if FIXED_COUNT is short of targetCount and no failures aborted
     if (
+      !timeBudgetExceeded &&
       mode === 'FIXED_COUNT' &&
       generatedTotal > 0 &&
       generatedTotal < config.count &&
@@ -767,6 +796,22 @@ async function runChunkPlanForBatch(params: {
       totalChunks: plan.length,
       usedOcr: usedOcr || config.usedOcr || undefined,
     };
+
+    if (timeBudgetExceeded) {
+      // Không phải lỗi thật — chỉ là hết hạn mức thời gian an toàn của 1 lượt xử lý. Client sẽ
+      // tự động gọi tiếp /retry để xử lý nốt các phần còn lại trong finalConfig.failedChunkIndices.
+      await db
+        .update(generatedBatches)
+        .set({
+          config: finalConfig,
+          status: 'PAUSED',
+          progressStage: 'GENERATING',
+          progressMessage: `Đã xử lý ${completedSet.size}/${plan.length} phần (${generatedTotal} câu hỏi) trong đợt này. Đang tự động tiếp tục phần còn lại...`,
+          errorMessage: null,
+        })
+        .where(eq(generatedBatches.id, batchId));
+      return;
+    }
 
     if (generatedTotal === 0) {
       const errMsg =
@@ -847,8 +892,9 @@ async function processBatchAsync(params: {
   config: GeneratedBatchConfig;
   subjectName: string;
   chapter: string | null;
+  startedAt: number;
 }): Promise<void> {
-  const { batchId, buffer, ext, config, subjectName, chapter } = params;
+  const { batchId, buffer, ext, config, subjectName, chapter, startedAt } = params;
   const mode: 'AUTO_ALL' | 'FIXED_COUNT' =
     config.generationMode === 'FIXED_COUNT' ? 'FIXED_COUNT' : 'AUTO_ALL';
 
@@ -910,6 +956,7 @@ async function processBatchAsync(params: {
       subjectName,
       chapter,
       usedOcr: extracted.usedOcr,
+      startedAt,
     });
   } catch (error) {
     activeBatchJobs.delete(batchId);
@@ -970,6 +1017,7 @@ router.post(
   requireRole('TEACHER', 'ADMIN'),
   handleSingleDocUpload,
   async (req: AuthRequest, res: Response) => {
+    const startedAt = Date.now();
     try {
       const file = req.file;
       if (!file) {
@@ -1097,20 +1145,29 @@ router.post(
         })
         .returning();
 
-      // Kick off async background processing (does not block HTTP response)
-      void processBatchAsync({
+      // Xử lý đồng bộ, có hạn mức thời gian (CHUNK_PROCESSING_TIME_BUDGET_MS) để không chạm
+      // trần thời gian chạy hàm của Vercel. Nếu file lớn cần nhiều đợt, batch sẽ dừng ở trạng
+      // thái PAUSED và client tự động gọi tiếp /retry — xem ghi chú tại CHUNK_PROCESSING_TIME_BUDGET_MS.
+      await processBatchAsync({
         batchId: batch.id,
         buffer: file.buffer,
         ext,
         config,
         subjectName: subject.name,
         chapter,
+        startedAt,
       });
 
-      res.status(202).json({
+      const [updatedBatch] = await db
+        .select()
+        .from(generatedBatches)
+        .where(eq(generatedBatches.id, batch.id))
+        .limit(1);
+
+      res.status(200).json({
         batchId: batch.id,
         batch: {
-          ...batch,
+          ...(updatedBatch ?? batch),
           subjectName: subject.name,
         },
       });
@@ -1141,6 +1198,7 @@ router.get(
           errorMessage: generatedBatches.errorMessage,
           status: generatedBatches.status,
           createdAt: generatedBatches.createdAt,
+          updatedAt: generatedBatches.updatedAt,
         })
         .from(generatedBatches)
         .innerJoin(subjects, eq(generatedBatches.subjectId, subjects.id))
@@ -1210,6 +1268,7 @@ router.get(
           errorMessage: generatedBatches.errorMessage,
           status: generatedBatches.status,
           createdAt: generatedBatches.createdAt,
+          updatedAt: generatedBatches.updatedAt,
         })
         .from(generatedBatches)
         .innerJoin(subjects, eq(generatedBatches.subjectId, subjects.id))
@@ -1226,14 +1285,19 @@ router.get(
         return;
       }
 
+      // Với kiến trúc xử lý theo đợt đồng bộ (mỗi đợt tự dừng ở CHUNK_PROCESSING_TIME_BUDGET_MS
+      // và trả kết quả ngay trong cùng 1 request), trạng thái PROCESSING lẽ ra chỉ tồn tại rất
+      // ngắn trong lúc 1 request đang chạy — nếu quan sát thấy PROCESSING "cũ" (quá lâu không
+      // có cập nhật mới) qua GET, nghĩa là lượt xử lý trước đó đã dừng bất thường (lỗi không
+      // bắt được, hoặc vẫn chạm trần thời gian của Vercel dù đã có hạn mức an toàn riêng).
       let effectiveBatch = batch;
+      const STALE_PROCESSING_MS = 90_000;
       if (
         batch.status === 'PROCESSING' &&
-        !activeBatchJobs.has(batch.id) &&
-        Date.now() - new Date(batch.createdAt).getTime() > 5000
+        Date.now() - new Date(batch.updatedAt ?? batch.createdAt).getTime() > STALE_PROCESSING_MS
       ) {
         const interruptedMsg =
-          'Tiến trình bị gián đoạn tạm thời do máy chủ khởi động lại. Bấm "Tạo tiếp phần còn lại" để hoàn tất.';
+          'Lượt xử lý trước đã dừng bất thường. Bấm "Tạo tiếp phần còn lại" để hoàn tất.';
         await db
           .update(generatedBatches)
           .set({
@@ -1269,6 +1333,7 @@ router.post(
   requireAuth,
   requireRole('TEACHER', 'ADMIN'),
   async (req: AuthRequest, res: Response) => {
+    const startedAt = Date.now();
     try {
       const batchId = Number(req.params['batchId']);
       if (!Number.isFinite(batchId)) {
@@ -1293,6 +1358,7 @@ router.post(
           errorMessage: generatedBatches.errorMessage,
           status: generatedBatches.status,
           createdAt: generatedBatches.createdAt,
+          updatedAt: generatedBatches.updatedAt,
         })
         .from(generatedBatches)
         .innerJoin(subjects, eq(generatedBatches.subjectId, subjects.id))
@@ -1335,23 +1401,23 @@ router.post(
           res.status(400).json({ error: 'Định dạng tài liệu gốc không hợp lệ.' });
           return;
         }
-        void processBatchAsync({
+        await processBatchAsync({
           batchId: batch.id,
           buffer: fileBuffer,
           ext,
           config: { ...config, completedChunkIndices: [], failedChunkIndices: [] },
           subjectName: batch.subjectName,
           chapter: batch.chapter,
+          startedAt,
         });
-        res.status(202).json({
+        const [refreshed] = await db
+          .select()
+          .from(generatedBatches)
+          .where(eq(generatedBatches.id, batch.id))
+          .limit(1);
+        res.status(200).json({
           batchId: batch.id,
-          batch: {
-            ...batch,
-            status: 'PROCESSING',
-            progressStage: 'EXTRACTING',
-            errorMessage: null,
-            progressMessage: 'Đang trích xuất lại nội dung tài liệu...',
-          },
+          batch: { ...(refreshed ?? batch), subjectName: batch.subjectName },
         });
         return;
       }
@@ -1404,7 +1470,7 @@ router.post(
         })
         .where(eq(generatedBatches.id, batchId));
 
-      void runChunkPlanForBatch({
+      await runChunkPlanForBatch({
         batchId: batch.id,
         plan,
         targetIndices,
@@ -1414,18 +1480,19 @@ router.post(
         subjectName: batch.subjectName,
         chapter: batch.chapter,
         usedOcr,
+        startedAt,
       });
 
-      res.status(202).json({
+      const [refreshedBatch] = await db
+        .select()
+        .from(generatedBatches)
+        .where(eq(generatedBatches.id, batchId))
+        .limit(1);
+
+      res.status(200).json({
         batchId: batch.id,
         resumeCount: targetIndices.length,
-        batch: {
-          ...batch,
-          status: 'PROCESSING',
-          progressStage: 'GENERATING',
-          errorMessage: null,
-          progressMessage: resumeMessage,
-        },
+        batch: { ...(refreshedBatch ?? batch), subjectName: batch.subjectName },
       });
     } catch (error) {
       console.error('Failed to retry AI generation batch:', error);

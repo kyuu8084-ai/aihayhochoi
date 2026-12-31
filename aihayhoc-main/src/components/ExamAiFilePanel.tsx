@@ -96,7 +96,7 @@ interface BatchDetail {
   progressStage: 'EXTRACTING' | 'ANALYZING' | 'GENERATING' | 'DONE' | 'FAILED';
   progressMessage: string | null;
   errorMessage: string | null;
-  status: 'PROCESSING' | 'DONE' | 'FAILED';
+  status: 'PROCESSING' | 'PAUSED' | 'DONE' | 'FAILED';
 }
 
 export interface ExtractedQuestionGroup {
@@ -254,6 +254,26 @@ export const ExamAiFilePanel = forwardRef<ExamAiFilePanelHandle, ExamAiFilePanel
       return () => window.clearInterval(timer);
     }, [activeBatchId, batchDetail?.status, fetchBatchDetail]);
 
+    // File lớn được xử lý theo nhiều đợt ngắn (mỗi đợt có hạn mức thời gian riêng để không
+    // chạm trần thời gian chạy hàm của máy chủ). Khi 1 đợt dừng ở trạng thái PAUSED (chưa xong
+    // hẳn, không phải lỗi), tự động gọi tiếp đợt kế — người dùng không cần tự bấm "Tạo tiếp".
+    const autoRetryCountRef = useRef(0);
+    useEffect(() => {
+      if (batchDetail?.status !== 'PAUSED') {
+        autoRetryCountRef.current = 0;
+        return;
+      }
+      if (retryingBatch) return;
+      const MAX_AUTO_RETRIES = 60;
+      if (autoRetryCountRef.current >= MAX_AUTO_RETRIES) {
+        setError('Đã tự động tiếp tục nhiều lần nhưng tài liệu vẫn chưa xử lý xong. Bấm "Tạo tiếp phần còn lại" để thử lại thủ công.');
+        return;
+      }
+      autoRetryCountRef.current += 1;
+      void handleRetryBatch();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [batchDetail?.status, retryingBatch]);
+
     const validateAndSelectFile = (file: File | null | undefined) => {
       setError('');
       setNoticeMsg('');
@@ -379,7 +399,7 @@ export const ExamAiFilePanel = forwardRef<ExamAiFilePanelHandle, ExamAiFilePanel
     useImperativeHandle(
       ref,
       () => ({
-        isProcessing: () => batchDetail?.status === 'PROCESSING',
+        isProcessing: () => batchDetail?.status === 'PROCESSING' || batchDetail?.status === 'PAUSED',
         getSelectedCount: () => questions.filter((q) => selectedIds.has(q.id)).length,
         ensureSavedQuestionIds,
       }),
@@ -839,10 +859,10 @@ export const ExamAiFilePanel = forwardRef<ExamAiFilePanelHandle, ExamAiFilePanel
             <button
               type="button"
               onClick={handleStartGenerate}
-              disabled={submitting || batchDetail?.status === 'PROCESSING' || !selectedFile}
+              disabled={submitting || batchDetail?.status === 'PROCESSING' || batchDetail?.status === 'PAUSED' || !selectedFile}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold disabled:opacity-50"
             >
-              {submitting || batchDetail?.status === 'PROCESSING' ? (
+              {submitting || batchDetail?.status === 'PROCESSING' || batchDetail?.status === 'PAUSED' ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                   <span>Đang xử lý...</span>
@@ -919,7 +939,7 @@ export const ExamAiFilePanel = forwardRef<ExamAiFilePanelHandle, ExamAiFilePanel
                 </span>
               </div>
 
-              {batchDetail.status === 'PROCESSING' && (
+              {(batchDetail.status === 'PROCESSING' || batchDetail.status === 'PAUSED') && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs font-semibold text-blue-700 dark:text-blue-400">
                     <span className="flex items-center gap-1.5">
