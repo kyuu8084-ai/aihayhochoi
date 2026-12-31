@@ -375,11 +375,44 @@ const CHUNK_PROCESSING_TIME_BUDGET_MS = 25 * 1000;
 // Số phần được gọi Gemini song song trong mỗi đợt. Bù lại việc rút ngắn hạn mức thời gian ở trên
 // (để vẫn xử lý được nhiều phần trong 1 đợt ngắn): các phần độc lập với nhau, chỉ cần so trùng lặp
 // sau khi có kết quả, nên xử lý song song giúp hoàn thành nhiều phần hơn trong cùng một khung giờ.
-const CHUNK_CONCURRENCY = 6;
+// Giữ ở mức vừa phải (3) vì QUESTION_GEN_MODELS hiện ưu tiên 2 model mới hơn (gemini-helium,
+// gemini-4-hydrogen) có hạn mức số lượt gọi/phút ở free tier thấp hơn flash-lite — gọi quá nhiều
+// luồng cùng lúc dễ gây 429 dồn dập, kéo dài thời gian qua nhiều lượt retry/đổi model (xem
+// withModelFallback trong gemini.ts), nguyên nhân chính của lỗi "Task timed out after 300 seconds".
+const CHUNK_CONCURRENCY = 3;
 const activeBatchJobs = new Set<number>();
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Ép một promise phải xong trong vòng `ms`, nếu không sẽ NÉM lỗi "timeout" (để
+ * isTransientGeminiError() nhận diện là lỗi tạm thời, cho vào hàng đợi thử lại ở đợt sau)
+ * thay vì tiếp tục chờ vô thời hạn. Đây là lớp bảo vệ CUỐI CÙNG, độc lập với việc model
+ * Gemini bên dưới có bị treo/chậm bất thường ra sao — isOverTimeBudget() chỉ kiểm tra
+ * GIỮA các nhóm xử lý song song, nên nếu một lệnh gọi AI trong nhóm bị treo rất lâu (vượt
+ * xa timeout 60s khai báo phía SDK, do model mới/do rate-limit dồn dập khi gọi song song),
+ * cả nhóm có thể kéo dài vượt hẳn CHUNK_PROCESSING_TIME_BUDGET_MS, thậm chí chạm trần cứng
+ * 300s của Vercel (lỗi "Task timed out after 300 seconds", không trả về JSON gì cả).
+ * Lưu ý: không hủy được lệnh gọi HTTP gốc (Node không hỗ trợ abort ở đây), chỉ ngừng CHỜ nó.
+ */
+function withDeadline<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(timeoutMessage));
+    }, Math.max(1000, ms));
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }
 
 /**
@@ -583,25 +616,32 @@ async function runChunkPlanForBatch(params: {
 
       // Mỗi lời gọi tự bắt lỗi riêng để Promise.all không bị fail-fast và vẫn giữ được
       // đúng chunkIdx tương ứng với từng kết quả (không dùng allSettled vì cần gắn chunkIdx).
+      // Mỗi lời gọi còn bị ép deadline theo thời gian NGÂN SÁCH CÒN LẠI (chừa 3s an toàn để
+      // kịp ghi DB + trả response) — không để một model bị treo kéo cả nhóm vượt thời gian.
       const groupResults = await Promise.all(
         groupIndices.map(async (chunkIdx) => {
           const step = plan[chunkIdx];
           if (!step || !step.chunkText) {
             return { chunkIdx, skip: true as const };
           }
+          const remainingMs = CHUNK_PROCESSING_TIME_BUDGET_MS - (Date.now() - startedAt) - 3000;
           try {
-            const rawGenerated = await generateQuestionsFromChunk({
-              chunkText: step.chunkText,
-              count: step.count,
-              subjectName,
-              chapter,
-              questionType: config.questionType,
-              answerSource: config.answerSource,
-              difficulty: config.difficulty,
-              existingQuestionContents: acceptedContents,
-              activeSectionTitle: step.sectionTitle ?? null,
-              imageMap,
-            });
+            const rawGenerated = await withDeadline(
+              generateQuestionsFromChunk({
+                chunkText: step.chunkText,
+                count: step.count,
+                subjectName,
+                chapter,
+                questionType: config.questionType,
+                answerSource: config.answerSource,
+                difficulty: config.difficulty,
+                existingQuestionContents: acceptedContents,
+                activeSectionTitle: step.sectionTitle ?? null,
+                imageMap,
+              }),
+              remainingMs,
+              `Hết thời gian chờ xử lý phần ${chunkIdx + 1} (timeout).`,
+            );
             return { chunkIdx, skip: false as const, rawGenerated, error: null };
           } catch (chunkErr) {
             return { chunkIdx, skip: false as const, rawGenerated: null, error: chunkErr };
@@ -737,18 +777,23 @@ async function runChunkPlanForBatch(params: {
           .where(eq(generatedBatches.id, batchId));
 
         try {
-          const rawGenerated = await generateQuestionsFromChunk({
-            chunkText: step.chunkText,
-            count: step.count,
-            subjectName,
-            chapter,
-            questionType: config.questionType,
-          answerSource: config.answerSource,
-            difficulty: config.difficulty,
-            existingQuestionContents: acceptedContents,
-            activeSectionTitle: step.sectionTitle ?? null,
-            imageMap,
-          });
+          const retryRemainingMs = CHUNK_PROCESSING_TIME_BUDGET_MS - (Date.now() - startedAt) - 3000;
+          const rawGenerated = await withDeadline(
+            generateQuestionsFromChunk({
+              chunkText: step.chunkText,
+              count: step.count,
+              subjectName,
+              chapter,
+              questionType: config.questionType,
+              answerSource: config.answerSource,
+              difficulty: config.difficulty,
+              existingQuestionContents: acceptedContents,
+              activeSectionTitle: step.sectionTitle ?? null,
+              imageMap,
+            }),
+            retryRemainingMs,
+            `Hết thời gian chờ xử lý phần ${chunkIdx + 1} (timeout).`,
+          );
 
           const cappedGenerated = capGeneratedQuestionsToExpectedCount(rawGenerated, step.count);
           let uniqueQuestions = deduplicateGeneratedQuestions(cappedGenerated, acceptedEntries, 0.88);
@@ -805,18 +850,23 @@ async function runChunkPlanForBatch(params: {
       const richestStep = [...plan].sort((a, b) => b.chunkText.length - a.chunkText.length)[0];
       if (richestStep?.chunkText && remaining > 0) {
         try {
-          const extra = await generateQuestionsFromChunk({
-            chunkText: richestStep.chunkText,
-            count: remaining,
-            subjectName,
-            chapter,
-            questionType: config.questionType,
-          answerSource: config.answerSource,
-            difficulty: config.difficulty,
-            existingQuestionContents: acceptedContents,
-            activeSectionTitle: richestStep.sectionTitle ?? null,
-            imageMap,
-          });
+          const extraRemainingMs = CHUNK_PROCESSING_TIME_BUDGET_MS - (Date.now() - startedAt) - 3000;
+          const extra = await withDeadline(
+            generateQuestionsFromChunk({
+              chunkText: richestStep.chunkText,
+              count: remaining,
+              subjectName,
+              chapter,
+              questionType: config.questionType,
+              answerSource: config.answerSource,
+              difficulty: config.difficulty,
+              existingQuestionContents: acceptedContents,
+              activeSectionTitle: richestStep.sectionTitle ?? null,
+              imageMap,
+            }),
+            extraRemainingMs,
+            'Hết thời gian chờ tạo thêm câu hỏi bổ sung (timeout).',
+          );
           const uniqueExtra = deduplicateGeneratedQuestions(
             capGeneratedQuestionsToExpectedCount(extra, remaining),
             acceptedEntries,
