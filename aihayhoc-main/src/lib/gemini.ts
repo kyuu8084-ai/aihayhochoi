@@ -18,22 +18,41 @@ const FALLBACK_MODEL = 'gemini-4-hydrogen';
 const QUESTION_GEN_MODELS = [TERTIARY_MODEL, FALLBACK_MODEL, PRIMARY_MODEL];
 const ESSAY_OCR_MODELS = [FALLBACK_MODEL, TERTIARY_MODEL, PRIMARY_MODEL];
 
+// Cache client theo instance (global để sống sót qua các lần gọi "warm" của CÙNG 1 serverless
+// instance trên Vercel, giống cách pool Postgres đang làm ở src/db/index.ts). Việc tạo lại
+// GoogleGenAI mỗi lần gọi không tốn TCP handshake (SDK chỉ dùng fetch() cho từng request, không
+// giữ kết nối thường trực lúc khởi tạo) nên KHÔNG phải nguyên nhân chính gây treo — nguyên nhân
+// chính là chuỗi fallback 3 model x tối đa 3 lần thử/model phía dưới (withModelFallback). Vẫn
+// cache lại để tránh dựng lại object cấu hình không cần thiết trên mỗi lệnh gọi trong 1 đợt xử lý
+// song song nhiều chunk.
+declare global {
+  var _geminiClient: GoogleGenAI | undefined;
+}
+
 function getAiClient(): GoogleGenAI {
+  if (global._geminiClient) return global._geminiClient;
   const apiKey = process.env['GEMINI_API_KEY']?.trim();
   if (!apiKey) {
     throw new Error(
       'Máy chủ chưa cấu hình GEMINI_API_KEY. Vui lòng thêm GEMINI_API_KEY trong phần Secrets để sử dụng tính năng tạo câu hỏi bằng AI.',
     );
   }
-  return new GoogleGenAI({
+  global._geminiClient = new GoogleGenAI({
     apiKey,
     httpOptions: {
-      timeout: 60000,
+      // Giảm từ 60s xuống 20s: với chuỗi fallback 3 model x nhiều lần thử, timeout 60s/lần khiến
+      // MỘT chunk lỗi có thể ngốn tới 9 phút (3 model x 3 lần thử x 60s) trước khi nhường cho
+      // withDeadline() ở aiQuestions.ts cắt ngang — quá lâu so với hạn mức 25s/đợt hiện tại, gần
+      // như chắc chắn luôn bị cắt giữa chừng thay vì có cơ hội thử xong cả 3 model. 20s vẫn đủ
+      // rộng rãi cho một lượt sinh câu hỏi bình thường, nhưng khi có sự cố thật sự (model bị
+      // treo) sẽ nhường lượt nhanh hơn nhiều cho model kế tiếp hoặc cho đợt xử lý sau.
+      timeout: 20000,
       headers: {
         'User-Agent': 'aistudio-build',
       },
     },
   });
+  return global._geminiClient;
 }
 
 const GENERATED_QUESTIONS_SCHEMA = {
@@ -252,7 +271,12 @@ async function withModelFallback<T>(
   options: { models?: string[]; maxRetriesPerModel?: number } = {},
 ): Promise<T> {
   const models = options.models ?? QUESTION_GEN_MODELS;
-  const maxRetriesPerModel = options.maxRetriesPerModel ?? 2;
+  // Giảm từ 2 xuống 1 (= tối đa 2 lần thử/model thay vì 3): với 3 model trong QUESTION_GEN_MODELS,
+  // tổng số lần thử tối đa giảm từ 9 xuống còn 6 — kết hợp với timeout 20s (thay vì 60s) ở
+  // getAiClient, trường hợp xấu nhất khi cả 3 model đều lỗi giảm từ ~9 phút xuống còn ~2 phút,
+  // nhiều khả năng xong trọn trong 1 đợt 25s hơn (ít nhất là không bị withDeadline cắt ngang
+  // trước khi kịp thử qua hết các model dự phòng).
+  const maxRetriesPerModel = options.maxRetriesPerModel ?? 1;
   let lastError: unknown;
 
   for (const model of models) {
