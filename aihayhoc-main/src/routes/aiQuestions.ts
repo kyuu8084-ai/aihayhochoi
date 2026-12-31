@@ -371,7 +371,13 @@ const RETRY_PASS_COOLDOWN_MS = 4000;
 // kết quả rất nhanh (dư gần 275s an toàn so với trần 300s), người dùng thấy tiến trình gần như
 // ngay lập tức, và cơ chế tự "Tạo tiếp" (xem /retry + useEffect theo dõi status PAUSED ở frontend)
 // nối các đợt ngắn lại với nhau cho tới khi xong toàn bộ tài liệu.
-const CHUNK_PROCESSING_TIME_BUDGET_MS = 25 * 1000;
+// 2026-12-31: Tăng từ 25s lên 90s. Log production (batch #19) cho thấy riêng việc đọc/ghi
+// Postgres (Neon) qua 3-4 lượt round-trip trước khi vào vòng lặp gọi Gemini đã tốn ~22s —
+// với hạn mức 25s cũ, phần còn lại cho MỖI lệnh gọi AI chỉ còn vài trăm mili-giây nên TOÀN
+// BỘ chunk timeout ngay lập tức (0/43 xử lý được, lặp vô hạn). 90s vẫn còn cách xa trần cứng
+// 300s của Vercel (resourceConfig.functionDefaultTimeout) và vẫn nhanh hơn nhiều so với 240s
+// (4 phút) ở bản gốc trước đó — tránh lặp lại việc màn hình upload bị treo quá lâu không phản hồi.
+const CHUNK_PROCESSING_TIME_BUDGET_MS = 90 * 1000;
 // Số phần được gọi Gemini song song trong mỗi đợt. Bù lại việc rút ngắn hạn mức thời gian ở trên
 // (để vẫn xử lý được nhiều phần trong 1 đợt ngắn): các phần độc lập với nhau, chỉ cần so trùng lặp
 // sau khi có kết quả, nên xử lý song song giúp hoàn thành nhiều phần hơn trong cùng một khung giờ.
