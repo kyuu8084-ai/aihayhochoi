@@ -15,6 +15,12 @@ const FALLBACK_MODEL = 'gemini-4-hydrogen';
 // nhưng yếu nhất) làm model chính như trước nữa. Cả 3 model đều miễn phí trên gói free tier,
 // chỉ khác giới hạn số lượt gọi/phút — flash-lite lùi xuống cuối làm phương án dự phòng khi
 // 2 model mạnh hơn bị giới hạn tốc độ (rate limit) lúc xử lý file lớn, nhiều chunk liên tiếp.
+// Theo yêu cầu: vẫn ưu tiên model mạnh hơn (gemini-helium) để có chất lượng câu hỏi tốt hơn,
+// CHẤP NHẬN việc nó chậm hơn flash-lite (log Vercel cho thấy mỗi lần gọi helium có thể mất
+// ~20-30s là BÌNH THƯỜNG với model suy luận sâu hơn, không phải lỗi). Thay vì đổi lại model,
+// mình tăng thời gian chờ mỗi lần gọi (xem getAiClient timeout) và giữ ngân sách mỗi đợt đủ lớn
+// (CHUNK_PROCESSING_TIME_BUDGET_MS) để helium có đủ thời gian hoàn thành bình thường thay vì bị
+// cắt ngang giữa chừng rồi phải thử lại từ đầu (vừa chậm vừa tốn thêm request).
 const QUESTION_GEN_MODELS = [TERTIARY_MODEL, FALLBACK_MODEL, PRIMARY_MODEL];
 const ESSAY_OCR_MODELS = [FALLBACK_MODEL, TERTIARY_MODEL, PRIMARY_MODEL];
 
@@ -40,13 +46,13 @@ function getAiClient(): GoogleGenAI {
   global._geminiClient = new GoogleGenAI({
     apiKey,
     httpOptions: {
-      // Giảm từ 60s xuống 20s: với chuỗi fallback 3 model x nhiều lần thử, timeout 60s/lần khiến
-      // MỘT chunk lỗi có thể ngốn tới 9 phút (3 model x 3 lần thử x 60s) trước khi nhường cho
-      // withDeadline() ở aiQuestions.ts cắt ngang — quá lâu so với hạn mức 25s/đợt hiện tại, gần
-      // như chắc chắn luôn bị cắt giữa chừng thay vì có cơ hội thử xong cả 3 model. 20s vẫn đủ
-      // rộng rãi cho một lượt sinh câu hỏi bình thường, nhưng khi có sự cố thật sự (model bị
-      // treo) sẽ nhường lượt nhanh hơn nhiều cho model kế tiếp hoặc cho đợt xử lý sau.
-      timeout: 20000,
+      // 45s: đo thực tế qua log Vercel cho thấy gemini-helium (model ưu tiên, suy luận sâu hơn
+      // nên chậm hơn flash-lite) bình thường đã cần tới gần 20s để trả lời — để 20s làm timeout
+      // thì phần lớn request bị cắt ngang giữa chừng dù model vẫn đang xử lý bình thường (không
+      // treo thật), gây thử lại lãng phí. 45s đủ rộng rãi để helium hoàn thành bình thường, đồng
+      // thời vẫn có withDeadline() ở aiQuestions.ts làm lớp chặn cuối nếu model THẬT SỰ bị treo
+      // quá lâu so với ngân sách còn lại của cả đợt.
+      timeout: 45000,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -136,11 +142,10 @@ QUY TẮC BẮT BUỘC:
 7. Với loại SHORT_ANSWER_NUMBER: câu hỏi yêu cầu tính ra 1 con số cụ thể (nguyên, thập phân, hoặc phân số), trả về đáp án số chuẩn xác trong "numericConfig" (correctAnswer là số thực, answerFormat là INTEGER | DECIMAL | FRACTION, kèm decimalPlaces, tolerance, unit nếu có). Để "options" là mảng rỗng [].
 8. Trường "type" chỉ nhận giá trị: "SINGLE_CHOICE", "MULTI_CHOICE", "TRUE_FALSE", "TRUE_FALSE_GROUP", hoặc "SHORT_ANSWER_NUMBER".
 9. Trường "difficulty" chỉ nhận giá trị: "EASY", "MEDIUM", hoặc "HARD".
-10. Trường "explanation" PHẢI giải thích CỤ THỂ vì sao đáp án đúng là đúng — TUYỆT ĐỐI KHÔNG viết chung chung (cấm các câu sáo rỗng như "Theo tài liệu", "Căn cứ nội dung bài học", "Đây là đáp án chính xác", "Đáp án đúng là A"). Yêu cầu:
-    - Nêu rõ khái niệm/quy tắc/định lý/công thức/dẫn chứng cụ thể chứng minh trực tiếp cho đáp án đúng.
-    - Với bài tính toán (Toán/Lý/Hóa/Sinh...): trình bày các bước biến đổi/tính toán ngắn gọn bằng LaTeX $...$ ra đúng kết quả.
-    - Với SINGLE_CHOICE / MULTI_CHOICE: chỉ ra thêm ngắn gọn vì sao các phương án nhiễu dễ nhầm lại sai (nếu hữu ích).
-    - Với SHORT_ANSWER_NUMBER: ghi rõ từng bước tính toán để ra đáp án số chính xác kèm đơn vị.
+10. Trường "explanation" là giải thích NGẮN GỌN (khoảng 1-2 câu, tối đa ~40 từ) nêu ĐÚNG lý do cốt lõi vì sao đáp án đúng là đúng — TUYỆT ĐỐI KHÔNG viết chung chung, sáo rỗng (cấm các câu như "Theo tài liệu", "Căn cứ nội dung bài học", "Đây là đáp án chính xác", "Đáp án đúng là A"), nhưng cũng KHÔNG cần trình bày đầy đủ từng bước biến đổi/tính toán hay phân tích lần lượt từng phương án nhiễu — đây chỉ là gợi ý nhanh, phần giải thích chi tiết đầy đủ từng bước sẽ được tạo RIÊNG sau, chỉ khi người dùng bấm yêu cầu xem chi tiết. Yêu cầu:
+    - Nêu đúng 1 khái niệm/quy tắc/công thức/dẫn chứng cốt lõi chứng minh trực tiếp cho đáp án đúng.
+    - Với bài tính toán (Toán/Lý/Hóa/Sinh...): chỉ nêu công thức/kết quả cuối bằng LaTeX $...$, KHÔNG cần trình bày từng bước biến đổi.
+    - Với SHORT_ANSWER_NUMBER: chỉ nêu công thức và kết quả số kèm đơn vị, không cần diễn giải từng bước.
 11. Trường "sourceExcerpt" phải trích nguyên văn 1-3 câu từ đoạn tài liệu nguồn chứng minh cho câu hỏi và đáp án.
 12. Không trùng lặp ý với các câu hỏi đã có trước đó.
 13. NHẬN DIỆN NHÓM / BÀI / CHƯƠNG / CÂU HỎI CHÙM ("groupTitle" & "groupContext"):
