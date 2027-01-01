@@ -696,7 +696,10 @@ export function validateAndNormalizeGeneratedQuestions(
     const explanation =
       typeof item['explanation'] === 'string' && stripImageMarkers(item['explanation']).trim()
         ? stripImageMarkers(item['explanation'])
-        : 'Xem lại trích đoạn nguồn trong tài liệu để đối chiếu.';
+        // Mặc định để trống lúc tạo hàng loạt (xem rule 10 trong gemini.ts) để tiết kiệm thời
+        // gian — hiển thị gợi ý bấm nút tạo giải thích chi tiết theo yêu cầu thay vì một câu
+        // giải thích chung chung không thật sự giải thích gì.
+        : 'Chưa có giải thích chi tiết — bấm "AI giải thích lại" để xem.';
 
     const sourceExcerptRaw =
       typeof item['sourceExcerpt'] === 'string' && item['sourceExcerpt'].trim()

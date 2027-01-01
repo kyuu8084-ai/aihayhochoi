@@ -122,7 +122,11 @@ const GENERATED_QUESTIONS_SCHEMA = {
           imageId: { type: 'string' },
           sourceExcerpt: { type: 'string' },
         },
-        required: ['content', 'type', 'difficulty', 'explanation', 'sourceExcerpt'],
+        // Bỏ "explanation" khỏi required: không bắt buộc model phải "suy nghĩ" ra giải thích
+        // ngay lúc tạo hàng loạt nữa — để trống, giải thích chi tiết sẽ được tạo RIÊNG (gọi
+        // generateDetailedExplanationWithGemini) chỉ khi người dùng bấm "AI giải thích lại".
+        // Giảm hẳn số token phải sinh ra cho mỗi câu x hàng chục câu/đợt -> nhanh hơn rõ rệt.
+        required: ['content', 'type', 'difficulty', 'sourceExcerpt'],
       },
     },
   },
@@ -142,10 +146,7 @@ QUY TẮC BẮT BUỘC:
 7. Với loại SHORT_ANSWER_NUMBER: câu hỏi yêu cầu tính ra 1 con số cụ thể (nguyên, thập phân, hoặc phân số), trả về đáp án số chuẩn xác trong "numericConfig" (correctAnswer là số thực, answerFormat là INTEGER | DECIMAL | FRACTION, kèm decimalPlaces, tolerance, unit nếu có). Để "options" là mảng rỗng [].
 8. Trường "type" chỉ nhận giá trị: "SINGLE_CHOICE", "MULTI_CHOICE", "TRUE_FALSE", "TRUE_FALSE_GROUP", hoặc "SHORT_ANSWER_NUMBER".
 9. Trường "difficulty" chỉ nhận giá trị: "EASY", "MEDIUM", hoặc "HARD".
-10. Trường "explanation" là giải thích NGẮN GỌN (khoảng 1-2 câu, tối đa ~40 từ) nêu ĐÚNG lý do cốt lõi vì sao đáp án đúng là đúng — TUYỆT ĐỐI KHÔNG viết chung chung, sáo rỗng (cấm các câu như "Theo tài liệu", "Căn cứ nội dung bài học", "Đây là đáp án chính xác", "Đáp án đúng là A"), nhưng cũng KHÔNG cần trình bày đầy đủ từng bước biến đổi/tính toán hay phân tích lần lượt từng phương án nhiễu — đây chỉ là gợi ý nhanh, phần giải thích chi tiết đầy đủ từng bước sẽ được tạo RIÊNG sau, chỉ khi người dùng bấm yêu cầu xem chi tiết. Yêu cầu:
-    - Nêu đúng 1 khái niệm/quy tắc/công thức/dẫn chứng cốt lõi chứng minh trực tiếp cho đáp án đúng.
-    - Với bài tính toán (Toán/Lý/Hóa/Sinh...): chỉ nêu công thức/kết quả cuối bằng LaTeX $...$, KHÔNG cần trình bày từng bước biến đổi.
-    - Với SHORT_ANSWER_NUMBER: chỉ nêu công thức và kết quả số kèm đơn vị, không cần diễn giải từng bước.
+10. Trường "explanation": ĐỂ TRỐNG (chuỗi rỗng ""), KHÔNG cần viết gì — KHÔNG tốn thời gian suy nghĩ lý do đáp án đúng/sai ở bước này. Việc xác định đáp án đúng vẫn phải chính xác như yêu cầu ở mục khác, chỉ riêng phần GIẢI THÍCH bằng lời cho đáp án đó được bỏ qua hoàn toàn ở bước tạo hàng loạt này — hệ thống sẽ tạo giải thích chi tiết đầy đủ RIÊNG, chỉ khi người dùng bấm yêu cầu xem ("AI giải thích lại"), để không phải chờ AI viết giải thích cho những câu không ai hỏi tới.
 11. Trường "sourceExcerpt" phải trích nguyên văn 1-3 câu từ đoạn tài liệu nguồn chứng minh cho câu hỏi và đáp án.
 12. Không trùng lặp ý với các câu hỏi đã có trước đó.
 13. NHẬN DIỆN NHÓM / BÀI / CHƯƠNG / CÂU HỎI CHÙM ("groupTitle" & "groupContext"):
