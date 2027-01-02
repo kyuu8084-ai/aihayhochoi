@@ -9,6 +9,7 @@ import {
 const PRIMARY_MODEL = 'gemini-3.5-flash-lite';
 const TERTIARY_MODEL = 'gemini-helium';
 const FALLBACK_MODEL = 'gemini-4-hydrogen';
+const QUESTION_ID_MODEL = 'gemini-3.5-flash';
 
 // Tạo câu hỏi cần suy luận học thuật chính xác (chọn đúng đáp án, sinh phương án nhiễu hợp lý)
 // nên ưu tiên model mạnh nhất (gemini-helium) trước, KHÔNG dùng flash-lite (rẻ/nhanh nhất
@@ -21,7 +22,22 @@ const FALLBACK_MODEL = 'gemini-4-hydrogen';
 // mình tăng thời gian chờ mỗi lần gọi (xem getAiClient timeout) và giữ ngân sách mỗi đợt đủ lớn
 // (CHUNK_PROCESSING_TIME_BUDGET_MS) để helium có đủ thời gian hoàn thành bình thường thay vì bị
 // cắt ngang giữa chừng rồi phải thử lại từ đầu (vừa chậm vừa tốn thêm request).
-const QUESTION_GEN_MODELS = [TERTIARY_MODEL, FALLBACK_MODEL, PRIMARY_MODEL];
+// 2027-01-02: Theo yêu cầu, TÁCH RIÊNG model cho 2 việc khác nhau thay vì dùng chung 1 danh
+// sách ưu tiên:
+//  - NHẬN DIỆN/SINH CÂU HỎI (generateQuestionsFromChunk, regenerateSingleQuestionFromChunk):
+//    dùng gemini-3.5-flash làm model chính — thông minh hơn flash-lite rõ rệt (flash-lite từng
+//    "nhận diện không đúng" theo phản hồi thực tế), nhưng vẫn thuộc dòng "flash" cổ điển nên ổn
+//    định/nhanh hơn nhiều so với dòng Gemini 4 mới ra (gemini-4-hydrogen, gemini-helium — log
+//    production batch #22/#23 cho thấy helium treo 100% số chunk, ăn hết ngân sách thời gian).
+//    flash-lite lùi xuống làm dự phòng NHANH nếu flash lỗi/quá tải; helium chỉ còn là phương án
+//    cuối cùng gần như không bao giờ chạm tới.
+//  - GIẢI THÍCH ĐÁP ÁN (generateDetailedExplanationWithGemini, askExplainWhyTutorWithGemini):
+//    dùng gemini-4-hydrogen làm model chính — tác vụ này chạy RIÊNG theo từng câu khi người dùng
+//    chủ động bấm nút (không nằm trong vòng lặp 43-chunk chạy hàng loạt), nên không bị áp lực
+//    thời gian như lúc sinh câu hỏi, và giải thích cần suy luận/diễn đạt sâu hơn nhận diện đơn
+//    thuần nên xứng đáng dùng model mạnh hơn. flash/flash-lite làm dự phòng nếu hydrogen lỗi.
+const QUESTION_GEN_MODELS = [QUESTION_ID_MODEL, PRIMARY_MODEL, TERTIARY_MODEL];
+const EXPLANATION_MODELS = [FALLBACK_MODEL, QUESTION_ID_MODEL, PRIMARY_MODEL];
 const ESSAY_OCR_MODELS = [FALLBACK_MODEL, TERTIARY_MODEL, PRIMARY_MODEL];
 
 // Cache client theo instance (global để sống sót qua các lần gọi "warm" của CÙNG 1 serverless
@@ -387,32 +403,40 @@ ${params.chunkText}
 
 ${endingInstruction}`;
 
-  return withModelFallback(async (model) => {
-    const interaction = await ai.interactions.create({
-      model,
-      store: false,
-      system_instruction: SYSTEM_PROMPT,
-      input: userPrompt,
-      generation_config: {
-        thinking_level: 'low',
-      },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: GENERATED_QUESTIONS_SCHEMA,
-      },
-    });
+  return withModelFallback(
+    async (model) => {
+      const interaction = await ai.interactions.create({
+        model,
+        store: false,
+        system_instruction: SYSTEM_PROMPT,
+        input: userPrompt,
+        generation_config: {
+          thinking_level: 'low',
+        },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: GENERATED_QUESTIONS_SCHEMA,
+        },
+      });
 
-    const parsed = parseJsonResponse(interaction.output_text) as { questions?: unknown[] };
-    const rawItems = Array.isArray(parsed?.questions) ? parsed.questions : [];
-    return validateAndNormalizeGeneratedQuestions(rawItems, {
-      requestedType: params.questionType,
-      requestedDifficulty: params.difficulty,
-      chunkText: params.chunkText,
-      defaultSectionTitle: params.activeSectionTitle ?? null,
-      imageMap: params.imageMap,
-    });
-  });
+      const parsed = parseJsonResponse(interaction.output_text) as { questions?: unknown[] };
+      const rawItems = Array.isArray(parsed?.questions) ? parsed.questions : [];
+      return validateAndNormalizeGeneratedQuestions(rawItems, {
+        requestedType: params.questionType,
+        requestedDifficulty: params.difficulty,
+        chunkText: params.chunkText,
+        defaultSectionTitle: params.activeSectionTitle ?? null,
+        imageMap: params.imageMap,
+      });
+    },
+    // maxRetriesPerModel: 0 -> mỗi model chỉ thử ĐÚNG 1 lần rồi chuyển ngay sang model kế tiếp
+    // nếu lỗi/treo, thay vì thử lại 2 lần trên CÙNG 1 model rồi mới chuyển (tốn gấp đôi thời
+    // gian cho model đầu — chính là lý do helium từng ăn hết 90s ngân sách trước khi kịp rớt
+    // xuống flash-lite). Việc này cho model CHÍNH (hydrogen) cơ hội chạy, nhưng nếu nó lỗi/quá
+    // tải thì rớt ngay xuống flash-lite trong cùng 1 đợt thay vì phải đợi lượt retry sau.
+    { maxRetriesPerModel: 0 },
+  );
 }
 
 export async function regenerateSingleQuestionFromChunk(params: {
@@ -716,21 +740,22 @@ ${answerDetails}${contextBlock}
 
 Hãy viết giải thích thật chi tiết, chính xác và cụ thể vì sao đáp án đúng lại đúng (và vì sao phương án sai lại sai nếu phù hợp). Tuyệt đối không viết chung chung.`;
 
-  return withModelFallback(async (model) => {
-    const interaction = await ai.interactions.create({
-      model,
-      store: false,
-      system_instruction: EXPLANATION_SYSTEM_PROMPT,
-      input: userPrompt,
-      generation_config: {
-        thinking_level: 'low',
-      },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: EXPLANATION_SCHEMA,
-      },
-    });
+  return withModelFallback(
+    async (model) => {
+      const interaction = await ai.interactions.create({
+        model,
+        store: false,
+        system_instruction: EXPLANATION_SYSTEM_PROMPT,
+        input: userPrompt,
+        generation_config: {
+          thinking_level: 'low',
+        },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: EXPLANATION_SCHEMA,
+        },
+      });
 
     const parsed = parseJsonResponse(interaction.output_text) as {
       explanation?: string;
@@ -752,7 +777,9 @@ Hãy viết giải thích thật chi tiết, chính xác và cụ thể vì sao 
       : [];
 
     return { explanation, statementExplanations };
-  });
+    },
+    { models: EXPLANATION_MODELS },
+  );
 }
 
 export interface TutorChatTurn {
@@ -818,21 +845,24 @@ CÂU HỎI MỚI CỦA HỌC SINH:
 
 Hãy trả lời súc tích, rõ ràng bằng tiếng Việt (tối đa khoảng 180 từ trừ khi cần biến đổi công thức).`;
 
-  return withModelFallback(async (model) => {
-    const interaction = await ai.interactions.create({
-      model,
-      store: false,
-      system_instruction: systemInstruction,
-      input: prompt,
-      generation_config: {
-        thinking_level: 'low',
-      },
-    });
-    const text = (interaction.output_text ?? '').trim();
-    if (!text) {
-      throw new Error('Gia sư AI chưa trả lời được câu hỏi này. Vui lòng thử lại.');
-    }
-    return text;
-  });
+  return withModelFallback(
+    async (model) => {
+      const interaction = await ai.interactions.create({
+        model,
+        store: false,
+        system_instruction: systemInstruction,
+        input: prompt,
+        generation_config: {
+          thinking_level: 'low',
+        },
+      });
+      const text = (interaction.output_text ?? '').trim();
+      if (!text) {
+        throw new Error('Gia sư AI chưa trả lời được câu hỏi này. Vui lòng thử lại.');
+      }
+      return text;
+    },
+    { models: EXPLANATION_MODELS },
+  );
 }
 

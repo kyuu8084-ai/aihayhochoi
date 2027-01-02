@@ -377,7 +377,11 @@ const RETRY_PASS_COOLDOWN_MS = 4000;
 // BỘ chunk timeout ngay lập tức (0/43 xử lý được, lặp vô hạn). 90s vẫn còn cách xa trần cứng
 // 300s của Vercel (resourceConfig.functionDefaultTimeout) và vẫn nhanh hơn nhiều so với 240s
 // (4 phút) ở bản gốc trước đó — tránh lặp lại việc màn hình upload bị treo quá lâu không phản hồi.
-const CHUNK_PROCESSING_TIME_BUDGET_MS = 90 * 1000;
+// 2027-01-01: Tăng 90s -> 150s. Model chính giờ là gemini-4-hydrogen (mạnh hơn, có thể chậm
+// hơn flash-lite dù đã ép thinking_level thấp), với maxRetriesPerModel: 0 thì 1 lượt tệ nhất
+// là 45s (hydrogen lỗi) + ~45s (flash-lite) = ~90s — gần sát 90s cũ, gần như không có dư. 150s
+// chừa dư dả hơn hẳn, vẫn còn cách xa trần cứng 300s của Vercel.
+const CHUNK_PROCESSING_TIME_BUDGET_MS = 150 * 1000;
 // Số phần được gọi Gemini song song trong mỗi đợt. Bù lại việc rút ngắn hạn mức thời gian ở trên
 // (để vẫn xử lý được nhiều phần trong 1 đợt ngắn): các phần độc lập với nhau, chỉ cần so trùng lặp
 // sau khi có kết quả, nên xử lý song song giúp hoàn thành nhiều phần hơn trong cùng một khung giờ.
